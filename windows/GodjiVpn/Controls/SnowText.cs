@@ -82,8 +82,7 @@ namespace GodjiVpn.Controls
             var rim = SnowRim.Build(ft.BuildGeometry(new Point(0, pad)), FontSize);
             if (rim != null)
             {
-                var brush = SnowRim.Brush(WinterOverlay.IsLightTheme());
-                dc.DrawGeometry(brush, SnowRim.SoftEdge(brush, FontSize), rim);
+                SnowRim.Draw(dc, rim, FontSize, WinterOverlay.IsLightTheme());
             }
             if (Hat && !first.IsEmpty)
             {

@@ -99,8 +99,7 @@ public sealed class CountryCodeText : FrameworkElement
             if (rim != null)
             {
                 rim.Transform = geo.Transform;
-                var brush = SnowRim.Brush(WinterOverlay.IsLightTheme());
-                dc.DrawGeometry(brush, SnowRim.SoftEdge(brush, size), rim);
+                SnowRim.Draw(dc, rim, size, WinterOverlay.IsLightTheme());
             }
         }
         dc.Pop();

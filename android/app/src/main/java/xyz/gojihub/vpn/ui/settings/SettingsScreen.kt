@@ -691,18 +691,6 @@ private fun UpdateSectionContent(state: SettingsUiState, viewModel: SettingsView
                 Text(Loc.s.updateAvailableText(state.updateAvailable.version), color = GodjiColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 NewBadge()
             }
-            if (state.updateAvailable.changelog.isNotBlank()) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(GodjiColors.Chip)
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                        .wrapContentHeight(Alignment.CenterVertically)
-                ) {
-                    RichContent(raw = state.updateAvailable.changelog, collapsedBlocks = 5, readMoreLabel = Loc.s.plansNewsReadMore)
-                }
-            }
             val (interaction, scale) = rememberPressScale()
             Box(
                 Modifier
@@ -716,6 +704,18 @@ private fun UpdateSectionContent(state: SettingsUiState, viewModel: SettingsView
                 contentAlignment = Alignment.Center
             ) {
                 Text(Loc.s.updateDownloadInstall, color = GodjiColors.Surface, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+            }
+            if (state.updateAvailable.changelog.isNotBlank()) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(GodjiColors.Chip)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .wrapContentHeight(Alignment.CenterVertically)
+                ) {
+                    RichContent(raw = state.updateAvailable.changelog, collapsedBlocks = 5, readMoreLabel = Loc.s.plansNewsReadMore)
+                }
             }
         }
         state.updateChecking -> {

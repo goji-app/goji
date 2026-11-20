@@ -143,9 +143,9 @@ private class Flake(isFront: Boolean, w: Float, h: Float, private val rnd: java.
 
     init {
         if (front) {
-            vy = rr(48f, 88f); size = rr(5.5f, 9f); alpha = rr(0.35f, 0.6f); depth = 1.25f; rs = rr(-0.5f, 0.5f)
+            vy = rr(48f, 88f); size = rr(6.5f, 10f); alpha = rr(0.58f, 0.83f); depth = 1.25f; rs = rr(-0.5f, 0.5f)
         } else {
-            vy = rr(14f, 38f); size = rr(2.5f, 4.5f); alpha = rr(0.3f, 0.72f); depth = 0.7f; rs = rr(-0.9f, 0.9f)
+            vy = rr(14f, 38f); size = rr(3.4f, 5.6f); alpha = rr(0.50f, 0.86f); depth = 0.7f; rs = rr(-0.9f, 0.9f)
         }
     }
 
@@ -201,11 +201,11 @@ private class WinterScene {
         val n1 = (8 * ratio).toInt().coerceIn(8, 16)
         strands = listOf(
             Strand(-density * 4, w / 2f, w + density * 4,
-                w * 0.022f, w * 0.022f + w * 0.235f, w * 0.042f,
-                n1, density * ratio, w * 0.032f, rnd),
+                6 * density, 54 * density, 10 * density,
+                n1, density * 0.82f, 8 * density, rnd),
             Strand(-density * 4, w / 2f, w + density * 4,
-                w * 0.10f, w * 0.10f + w * 0.085f, w * 0.16f,
-                (n1 - 2).coerceAtLeast(6), density * ratio * 0.85f, w * 0.032f, rnd)
+                24 * density, 66 * density, 22 * density,
+                (n1 - 2).coerceAtLeast(6), density * 0.68f, 8 * density, rnd)
         )
         backPaths = List(3) { flakePath(BACK_BASE[it], it) }
         frontPaths = List(3) { flakePath(FRONT_BASE[it], it) }
@@ -236,7 +236,7 @@ fun WinterOverlay() {
     Canvas(Modifier.fillMaxSize().statusBarsPadding()) {
         val w = size.width
         val h = size.height
-        val dt = FRAME_MS / 1000f
+        val dt = if (still || !focused) 0f else FRAME_MS / 1000f
         scene.ensure(w, h, density.density)
 
         // Гирлянды: провод гнётся как верёвка (контрольная точка плывёт по трём гармоникам),

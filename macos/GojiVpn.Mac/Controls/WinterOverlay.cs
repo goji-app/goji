@@ -45,6 +45,7 @@ public sealed class WinterOverlay : Control
     private readonly List<Strand> _strands = new();
     private IImage[]? _backSprites, _frontSprites;
     private Color _spriteColor;
+    private double _sceneWidth;
     private double _t;
     private DispatcherTimer? _timer;
     private DateTimeOffset _last;
@@ -111,14 +112,15 @@ public sealed class WinterOverlay : Control
 
     private void BuildScene()
     {
-        double w = Math.Max(Bounds.Width, 300), h = Math.Max(Bounds.Height, 300);
+        double w = Math.Max(Bounds.Width, 1), h = Math.Max(Bounds.Height, 300);
+        _sceneWidth = w;
         _flakes.Clear();
-        for (var i = 0; i < 64; i++) _flakes.Add(MakeFlake(w, h, false));
-        for (var i = 0; i < 8; i++) _flakes.Add(MakeFlake(w, h, true));
+        for (var i = 0; i < 58; i++) _flakes.Add(MakeFlake(w, h, false));
+        for (var i = 0; i < 7; i++) _flakes.Add(MakeFlake(w, h, true));
 
         _strands.Clear();
-        _strands.Add(MakeStrand(w, -4, w / 2, w + 4, 10, 178, 16, 10, 1.0));
-        _strands.Add(MakeStrand(w, -4, w / 2, w + 4, 54, 118, 46, 9, 0.92));
+        _strands.Add(MakeStrand(w, -4, w / 2, w + 4, 6, 66, 12, 10, 0.82));
+        _strands.Add(MakeStrand(w, -4, w / 2, w + 4, 28, 84, 26, 9, 0.68));
     }
 
     private Strand MakeStrand(double w, double x0, double cx, double x2, double y0, double cy, double y2, int n, double sc)
@@ -147,13 +149,13 @@ public sealed class WinterOverlay : Control
         var f = new Flake { X = R(-40, w + 40), Y = R(-30, h), Rot = R(0, Tau), Ph = R(0, Tau), Ph2 = R(0, Tau), Ph3 = R(0, Tau) };
         if (front)
         {
-            f.Vy = R(48, 88); f.Size = R(14, 20); f.Spr = _rnd.Next(3);
-            f.Alpha = R(0.35, 0.6); f.Rs = R(-0.5, 0.5); f.Depth = 1.25; f.Front = true;
+            f.Vy = R(48, 88); f.Size = R(16, 23); f.Spr = _rnd.Next(3);
+            f.Alpha = R(0.58, 0.83); f.Rs = R(-0.5, 0.5); f.Depth = 1.25; f.Front = true;
         }
         else
         {
-            f.Vy = R(14, 38); f.Size = R(9, 13); f.Spr = _rnd.Next(3);
-            f.Alpha = R(0.3, 0.72); f.Rs = R(-0.9, 0.9); f.Depth = 0.7; f.Front = false;
+            f.Vy = R(14, 38); f.Size = R(11, 16); f.Spr = _rnd.Next(3);
+            f.Alpha = R(0.50, 0.86); f.Rs = R(-0.9, 0.9); f.Depth = 0.7; f.Front = false;
         }
         f.SwayA = R(8, 30); f.SwayF = R(0.2, 0.55); f.Drift = R(-7, 7);
         f.A2 = R(4, 14); f.F2 = R(0.6, 1.8); f.Vf = R(0.25, 0.8); f.Gust = R(0.5, 1.6);
@@ -226,7 +228,7 @@ public sealed class WinterOverlay : Control
         if (!IsActive() || _flakes.Count == 0) return;
         var w = Bounds.Width; var h = Bounds.Height;
         if (w < 50 || h < 50) return;
-        if (_strands.Count == 0) BuildScene();
+        if (Math.Abs(w - _sceneWidth) >= 1) BuildScene();
 
         var snow = IsLightTheme() ? Color.Parse("#8FA8C4") : Colors.White;
         EnsureSprites(snow);

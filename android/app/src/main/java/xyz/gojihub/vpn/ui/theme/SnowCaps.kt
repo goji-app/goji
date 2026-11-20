@@ -5,6 +5,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
@@ -53,7 +54,12 @@ fun Modifier.snowCaps(
         drawIntoCanvas { canvas ->
             canvas.saveLayer(Rect(-em, -em, size.width + em, bottom), Paint())
             for (s in spans) clipRect(s.left, -em, s.right, bottom) {
-                drawText(layout, color = snow, topLeft = Offset(0f, -lift), drawStyle = Fill)
+                val shadedSnow = Brush.verticalGradient(
+                    colors = listOf(snow, Color(0xFF8BA7C1)),
+                    startY = s.level - lift,
+                    endY = s.level + depth
+                )
+                drawText(layout, brush = shadedSnow, topLeft = Offset(0f, -lift), drawStyle = Fill)
                 drawPath(edgeMask(s, depth, em, bottom), Color.Black, blendMode = BlendMode.DstOut)
             }
             canvas.restore()
@@ -63,7 +69,7 @@ fun Modifier.snowCaps(
 
 /** Всё, что ниже волнистой нижней кромки сугроба, — стирается. */
 private fun edgeMask(s: CapSpan, depth: Float, em: Float, bottom: Float): Path {
-    fun edge(x: Float) = s.level + depth * (0.62f + 0.38f * sin(x / em * 11f + 0.7f * sin(x / em * 4f)))
+    fun edge(x: Float) = s.level + depth * (0.58f + 0.27f * sin(x / em * 19f) + 0.15f * sin(x / em * 37f))
     val step = (em * 0.04f).coerceAtLeast(2f)
     return Path().apply {
         moveTo(s.left, bottom)
