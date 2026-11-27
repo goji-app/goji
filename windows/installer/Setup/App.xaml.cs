@@ -15,26 +15,26 @@ public partial class App : Application
     public static bool UninstallMode { get; private set; }
     public static bool Quiet { get; private set; }
 
-    /// Краш-лог в %TEMP%: у установщика нет окна логов, а разбирать чужие «установщик не открылся»
+    /// Краш-лог в защищённом каталоге установщика: у установщика нет окна логов, а разбирать «установщик не открылся»
     /// без текста исключения невозможно. Файл молча пересоздаётся/дописывается — не критичная часть.
     public static void LogCrash(Exception ex)
     {
         var root = ex.GetBaseException() ?? ex;
         try
         {
-            File.AppendAllText(Path.Combine(Path.GetTempPath(), "GodjiSetup-crash.log"),
+            File.AppendAllText(Path.Combine(InstallerEngine.UpdatesDirectory(), "GodjiSetup-crash.log"),
                 $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {root.GetType().Name}: {root.Message}\r\n{root.StackTrace}\r\n\r\n");
         }
         catch { /* некуда писать — и ладно */ }
     }
 
-    /// Журнал фаз установки/удаления в %TEMP% — единственный способ понять, на каком шаге
+    /// Журнал фаз установки/удаления — способ понять, на каком шаге
     /// «установщик упал/завис», когда окна уже нет. Пишется построчно, ошибки — со стеком.
     public static void LogRun(string message)
     {
         try
         {
-            File.AppendAllText(Path.Combine(Path.GetTempPath(), "GodjiSetup-run.log"),
+            File.AppendAllText(Path.Combine(InstallerEngine.UpdatesDirectory(), "GodjiSetup-run.log"),
                 $"{DateTime.Now:HH:mm:ss.fff} {message}\r\n");
         }
         catch { /* журнал не критичен */ }

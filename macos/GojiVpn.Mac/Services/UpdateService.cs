@@ -31,7 +31,7 @@ public sealed class UpdateService
     /// <summary>Зеркала сайта загрузки (исходники — «10. Сайт загрузки»): на каждом одни и те же
     /// latest.json и сборки. Пробуем по порядку, GitHub — запасной путь. Новое зеркало = новая строка.</summary>
     private static readonly string[] MirrorSites = { GojiHosts.DownloadUrl };
-    private const string ReleasesApiUrl = "https://api.github.com/repos/goji-app/goji-vpn/releases/latest";
+    private const string ReleasesApiUrl = "https://api.github.com/repos/goji-app/goji/releases/latest";
     private const long MaxArchiveBytes = 512L * 1024 * 1024;
 
     private readonly HttpClient _http;
@@ -100,7 +100,7 @@ public sealed class UpdateService
             var asset = release.Assets.FirstOrDefault(a => a.Name.EndsWith($"-macOS-{MacArch}.zip", StringComparison.OrdinalIgnoreCase));
             const string prefix = "sha256:";
             if (asset?.Digest is not { } digest || !digest.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
-                !asset.BrowserDownloadUrl.StartsWith("https://github.com/goji-app/goji-vpn/releases/download/", StringComparison.Ordinal))
+                !asset.BrowserDownloadUrl.StartsWith("https://github.com/goji-app/goji/releases/download/", StringComparison.Ordinal))
                 return null;
             var sha256 = digest[prefix.Length..];
             if (!IsSha256(sha256)) return null;

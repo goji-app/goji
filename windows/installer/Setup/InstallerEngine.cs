@@ -19,7 +19,7 @@ public sealed record EngineStep(string PhaseKey, double Percent, string? Files =
 /// Inno-установщика, чтобы обновление поверх старой установки было бесшовным.
 /// Payload — контейнер payload.bin (см. installer/PayloadTool): открытый header с числами
 /// для таблицы фактов, 5 байт свойств LZMA и LZMA-поток записей (LZMA-SDK, словарь 64 МБ —
-/// профиль прежнего Inno lzma2/max). Декодируется во временный файл %TEMP% (DeleteOnClose),
+/// профиль прежнего Inno lzma2/max). Декодируется во временный файл под Program Files (DeleteOnClose),
 /// затем записи извлекаются последовательно.</summary>
 public sealed class InstallerEngine
 {
@@ -33,6 +33,16 @@ public sealed class InstallerEngine
 
     public static string DefaultInstallDir => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), AppDirName);
+
+    internal static string UpdatesDirectory()
+    {
+        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        if (string.IsNullOrEmpty(programFiles)) throw new DirectoryNotFoundException("Program Files");
+        var dir = Directory.CreateDirectory(Path.Combine(programFiles, "Goji VPN Updates"));
+        if ((dir.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("Некорректный каталог установщика.");
+        return dir.FullName;
+    }
 
     public static string AssemblyVersion =>
         Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "1.0.0";
@@ -76,6 +86,13 @@ public sealed class InstallerEngine
         IProgress<EngineStep> progress, CancellationToken ct)
     {
         void Phase(string m) => App.LogRun("install: " + m);
+
+        if (!dryRun)
+        {
+            var directory = Directory.CreateDirectory(targetDir);
+            if ((directory.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Некорректный каталог установки.");
+        }
 
         // 0–6%: закрываем приложение и ядра.
         Phase("phase close: begin");
@@ -167,17 +184,17 @@ public sealed class InstallerEngine
         long rawStreamSize = BitConverter.ToInt64(header, 20);
         App.LogRun($"extract: entries={count} filesBytes={totalFilesBytes} raw={rawStreamSize}");
 
-        // LZMA-декод (push-модель SDK) во временный файл, затем последовательный разбор
-        // записей из него. Как у Inno: распаковка в %TEMP%, только файлы без архивного каркаса.
+        // LZMA-декод (push-модель SDK) во временный файл, затем последовательный разбор записей.
         var props = new byte[LzmaPropsSize];
         ReadExactly(resource, props);
         long compressedSize = resource.Length - HeaderSize - LzmaPropsSize;
         App.LogRun($"extract: resource len={resource.Length} compressed={compressedSize}");
 
-        var tempPath = Path.Combine(Path.GetTempPath(), $"GodjiSetup-payload-{Guid.NewGuid():N}.tmp");
+        var tempPath = Path.Combine(UpdatesDirectory(), $"GodjiSetup-payload-{Guid.NewGuid():N}.tmp");
         try
         {
-            await using (var temp = File.Create(tempPath, 1024 * 1024, FileOptions.DeleteOnClose))
+            await using (var temp = new FileStream(tempPath, FileMode.CreateNew, FileAccess.ReadWrite,
+                FileShare.None, 1024 * 1024, FileOptions.DeleteOnClose))
             {
                 var decoder = new SevenZip.Compression.LZMA.Decoder();
                 decoder.SetDecoderProperties(props);
@@ -215,7 +232,7 @@ public sealed class InstallerEngine
         }
         finally
         {
-            try { File.Delete(tempPath); } catch { /* уже удалён или занят — TEMP чистится сам */ }
+            try { File.Delete(tempPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
     }
 
@@ -326,8 +343,7 @@ public sealed class InstallerEngine
 
     private static async Task UninstallLegacyInnoAsync(CancellationToken ct)
     {
-        var exe = FindLegacyUninstaller(Microsoft.Win32.Registry.LocalMachine, UninstallKey + "_is1")
-               ?? FindLegacyUninstaller(Microsoft.Win32.Registry.CurrentUser, HkcuUninstallKey + InstallerEngine.AppId + "_is1");
+        var exe = FindLegacyUninstaller();
         if (exe == null) return;
 
         var psi = new ProcessStartInfo
@@ -356,16 +372,18 @@ public sealed class InstallerEngine
         DeleteKeyIfExists(HkcuUninstallKey + AppId + "_is1");
     }
 
-    private static string? FindLegacyUninstaller(Microsoft.Win32.RegistryKey root, string keyPath)
+    private static string? FindLegacyUninstaller()
     {
-        using var key = root.OpenSubKey(keyPath);
-        if (key != null)
-        {
-            var quiet = key.GetValue("QuietUninstallString") as string;
-            var plain = key.GetValue("UninstallString") as string;
-            return ParseExe(quiet) ?? ParseExe(plain);
-        }
-        return null;
+        using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(UninstallKey + "_is1");
+        var exe = ParseExe(key?.GetValue("QuietUninstallString") as string)
+                  ?? ParseExe(key?.GetValue("UninstallString") as string);
+        if (exe is null || !Path.IsPathFullyQualified(exe)) return null;
+        var file = new FileInfo(exe);
+        if (!string.Equals(file.DirectoryName, DefaultInstallDir, StringComparison.OrdinalIgnoreCase) ||
+            !System.Text.RegularExpressions.Regex.IsMatch(file.Name, @"^unins[0-9]{3}\.exe$", System.Text.RegularExpressions.RegexOptions.IgnoreCase) ||
+            !file.Exists || (file.Attributes & FileAttributes.ReparsePoint) != 0 ||
+            (file.Directory!.Attributes & FileAttributes.ReparsePoint) != 0) return null;
+        return file.FullName;
     }
 
     /// UninstallString приходит вида «"C:\Program Files\Godji VPN\unins000.exe"» — вырезаем exe.

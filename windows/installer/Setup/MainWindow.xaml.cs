@@ -64,17 +64,6 @@ public partial class MainWindow : Window
     {
         if (uninstallMode)
             return AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
-        // Если старая Inno-установка жила не в дефолтной папке — обновляем её место,
-        // иначе ставим в стандартный Program Files\Godji VPN (как прежний {autopf}).
-        try
-        {
-            using var key = Registry.LocalMachine.OpenSubKey(
-                @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\" + InstallerEngine.AppId + "_is1");
-            if (key?.GetValue("InstallLocation") is string loc &&
-                Directory.Exists(loc) && File.Exists(Path.Combine(loc, InstallerEngine.ExeName)))
-                return loc;
-        }
-        catch { /* нет ключа — дефолт */ }
         return InstallerEngine.DefaultInstallDir;
     }
 

@@ -22,7 +22,7 @@ data class UpdateInfo(val version: String, val changelog: String, val apkUrl: St
  */
 object AppUpdateChecker {
     private const val TAG = "GodjiUpdate"
-    private const val RELEASES_URL = "https://api.github.com/repos/goji-app/goji-vpn/releases/latest"
+    private const val RELEASES_URL = "https://api.github.com/repos/goji-app/goji/releases/latest"
 
     private val client = OkHttpClient.Builder()
         .callTimeout(12, TimeUnit.SECONDS)
@@ -71,7 +71,7 @@ object AppUpdateChecker {
             .firstOrNull { it.optString("name").endsWith(".apk", ignoreCase = true) }
             ?: return@fetchJson null
         val apkUrl = apkAsset.optString("browser_download_url")
-        if (!validVersion(version) || !apkUrl.startsWith("https://github.com/goji-app/goji-vpn/releases/download/")) return@fetchJson null
+        if (!validVersion(version) || !apkUrl.startsWith("https://github.com/goji-app/goji/releases/download/")) return@fetchJson null
         // GitHub API отдаёт у asset контрольную сумму в digest формата "sha256:<hex>" —
         // раньше GitHub-путь отдавал sha256=null, и проверка целостности молча
         // пропускалась (см. AppUpdateDownloader.installDownloaded).
