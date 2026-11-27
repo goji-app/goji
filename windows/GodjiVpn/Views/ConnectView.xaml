@@ -235,7 +235,7 @@
                 </Grid.ColumnDefinitions>
                 <Button Grid.Column="0" Style="{StaticResource ArrowButton}" Content="‹" Command="{Binding PrevServerCommand}" AutomationProperties.Name="{loc:T 'Предыдущая страна'}"/>
                 <Button Grid.Column="1" Margin="8,0" Command="{Binding ToggleCommand}" Style="{StaticResource FlatButton}"
-                        Background="{DynamicResource HomeBtnBrush}" AutomationProperties.Name="{loc:T 'Подключение'}" ToolTip="Ctrl+Shift+G">
+                        Background="{DynamicResource HomeBtnBrush}" AutomationProperties.Name="{Binding Content.Text, RelativeSource={RelativeSource Self}}" ToolTip="Ctrl+Shift+G">
                     <TextBlock FontFamily="{StaticResource JetBrainsMonoFamily}" FontWeight="Bold" FontSize="{s:Fs 14}"
                                Foreground="{DynamicResource InkBtnTextBrush}">
                         <TextBlock.Style>

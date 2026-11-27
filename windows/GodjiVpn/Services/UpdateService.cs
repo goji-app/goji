@@ -4,7 +4,6 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Reflection;
-using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Windows;
 using GodjiVpn.Models;
@@ -15,7 +14,7 @@ namespace GodjiVpn.Services;
 /// релиза (release.Body), рендерится через Utils/RichContent.cs на стороне ViewModel — тот же
 /// рендерер, что и у новостей, GitHub-флейвор Markdown он покрывает разумно (заголовки, списки,
 /// жирный/курсив, ссылки — то немногое, чем обычно пишут release notes). Sha256 приходит из
-/// манифеста сайта; у GitHub-фолбэка его нет — там остаётся доверие HTTPS к github.com.</summary>
+/// манифеста сайта или метаданных GitHub Releases.</summary>
 public sealed record UpdateInfo(Version Version, string VersionLabel, string Changelog, string DownloadUrl, string FileName, long? SizeBytes, string Sha256 = "");
 
 /// <summary>
@@ -33,6 +32,7 @@ public sealed class UpdateService
     /// latest.json и сборки. Пробуем по порядку, GitHub — запасной путь. Новое зеркало = новая строка.</summary>
     private static readonly string[] MirrorSites = { GojiHosts.DownloadUrl };
     private const string ReleasesApiUrl = "https://api.github.com/repos/goji-app/goji-vpn/releases/latest";
+    private const long MaxInstallerBytes = 512L * 1024 * 1024;
 
     private readonly HttpClient _http;
 
@@ -47,22 +47,22 @@ public sealed class UpdateService
         _http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
     }
 
-    /// <returns>null — обновлений нет, либо проверка не удалась (сайт и GitHub недоступны,
-    /// версия не распарсилась и т.п. — не критично, просто тихо пропускаем, как и у
-    /// broadcasts/referrals).</returns>
+    /// <returns>Последнее обновление или null, если доступные источники подтвердили текущую версию.</returns>
     public async Task<UpdateInfo?> CheckForUpdateAsync(CancellationToken ct = default)
     {
-        UpdateInfo? latest = null;
-        foreach (var site in MirrorSites)
-        {
-            latest = await FetchFromSiteAsync(site, ct).ConfigureAwait(false);
-            if (latest != null) break;
-        }
-        latest ??= await FetchFromGitHubAsync(ct).ConfigureAwait(false);
-        return latest != null && latest.Version.CompareTo(CurrentVersion) > 0 ? latest : null;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(12));
+        var results = await Task.WhenAll(
+            MirrorSites.Select(site => FetchFromSiteAsync(site, timeout.Token))
+                .Append(FetchFromGitHubAsync(timeout.Token))).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+
+        var latest = results.OfType<UpdateInfo>().OrderByDescending(update => update.Version).FirstOrDefault();
+        if (latest == null)
+            throw new HttpRequestException("Ни один источник обновлений не ответил корректным манифестом.");
+        return latest.Version.CompareTo(CurrentVersion) > 0 ? latest : null;
     }
 
-    /// <summary>Пути файлов в манифесте относительные — сборку качаем с того же зеркала, что ответило.</summary>
     private async Task<UpdateInfo?> FetchFromSiteAsync(string site, CancellationToken ct)
     {
         try
@@ -72,7 +72,7 @@ public sealed class UpdateService
             if (platform == null || !Version.TryParse(platform.Version, out var version)) return null;
 
             var file = platform.Files.FirstOrDefault(f => f.Kind == "exe");
-            if (file == null || string.IsNullOrWhiteSpace(file.Path) || file.Path.Contains("..")) return null;
+            if (file == null || string.IsNullOrWhiteSpace(file.Path) || file.Path.Contains("..") || !IsSha256(file.Sha256)) return null;
 
             return new UpdateInfo(version, platform.Version, platform.Notes, $"{site}/{file.Path.TrimStart('/')}", file.Name, file.Size, file.Sha256);
         }
@@ -92,85 +92,77 @@ public sealed class UpdateService
             // Только наш установщик: в релизе может появиться второй .exe (portable и т.п.).
             var asset = release.Assets.FirstOrDefault(a => a.Name.StartsWith("GodjiVpn-Setup-", StringComparison.OrdinalIgnoreCase)
                                                            && a.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
-            if (asset == null) return null;
+            const string prefix = "sha256:";
+            if (asset?.Digest is not { } digest || !digest.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+                !asset.BrowserDownloadUrl.StartsWith("https://github.com/goji-app/goji-vpn/releases/download/", StringComparison.Ordinal))
+                return null;
+            var sha256 = digest[prefix.Length..];
+            if (!IsSha256(sha256)) return null;
 
-            return new UpdateInfo(version, tag, release.Body, asset.BrowserDownloadUrl, asset.Name, asset.Size);
+            return new UpdateInfo(version, tag, release.Body, asset.BrowserDownloadUrl, asset.Name, asset.Size, sha256);
         }
         catch { return null; }
     }
 
     /// <returns>Путь к скачанному установщику в каталоге обновлений
-    /// (%ProgramData%\GodjiVpn\updates). Если в манифесте был sha256 и файл не совпал — файл
-    /// удаляется и бросается InvalidDataException: запускать чужой установщик от администратора
-    /// нельзя ни при каком раскладе.</returns>
+    /// под Program Files. Установщик публикуется в этом каталоге после проверки SHA-256.</returns>
     public async Task<string> DownloadAsync(UpdateInfo update, IProgress<double>? progress, CancellationToken ct = default)
     {
-        // Имя файла приходит с зеркала/GitHub и подставляется в локальный путь: допускаем
-        // только «чистое» имя — без каталогов, слэшей и ".." (file.Path проверялся, а FileName
-        // нет — Path.Combine(temp, "..\..\evil.exe") вынес бы запуск за пределы каталога).
-        if (string.IsNullOrWhiteSpace(update.FileName) ||
-            update.FileName != Path.GetFileName(update.FileName) ||
-            update.FileName.Contains("..", StringComparison.Ordinal))
-            throw new InvalidOperationException("Некорректное имя файла обновления");
+        if (!IsSha256(update.Sha256))
+            throw new InvalidDataException("Источник не предоставил SHA-256 обновления.");
+        if (!Uri.TryCreate(update.DownloadUrl, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
+            throw new InvalidDataException("Для загрузки обновления требуется HTTPS.");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromMinutes(15));
+        ct = timeout.Token;
 
-        // Качаем НЕ в %TEMP% (туда пишет любой локальный пользователь — подмена файла между
-        // скачиванием и запуском, TOCTOU), а в наш подкаталог ProgramData с ACL.
-        var filePath = Path.Combine(PrepareUpdatesDir(), update.FileName);
-        using var response = await _http.GetAsync(update.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
-        var total = response.Content.Headers.ContentLength ?? update.SizeBytes ?? -1L;
-
-        await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-        await using var file = File.Create(filePath);
-        var buffer = new byte[81920];
-        long downloaded = 0;
-        int read;
-        using var sha = SHA256.Create();
-        while ((read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
-        {
-            await file.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
-            sha.TransformBlock(buffer, 0, read, null, 0);
-            downloaded += read;
-            if (total > 0) progress?.Report((double)downloaded / total);
-        }
-        sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
-
-        if (!string.IsNullOrWhiteSpace(update.Sha256))
-        {
-            var actual = Convert.ToHexString(sha.Hash!).ToLowerInvariant();
-            var expected = update.Sha256.Trim().ToLowerInvariant();
-            if (actual != expected)
-            {
-                await file.DisposeAsync().ConfigureAwait(false);
-                File.Delete(filePath);
-                throw new InvalidDataException($"Установщик не прошёл проверку целостности (sha256): ожидалось {expected}, получено {actual}");
-            }
-        }
-        return filePath;
-    }
-
-    /// <summary>Каталог загрузки установщика: %ProgramData%\GodjiVpn\updates. Наследование
-    /// ACL от ProgramData отключаем (копируя унаследованные права), поверх даём полный доступ
-    /// только текущему пользователю — другой локальный пользователь не может ни подменить
-    /// скачанный файл, ни подложить свой до скачивания (File.Create тогда честно падает).</summary>
-    private static string PrepareUpdatesDir()
-    {
-        var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "GodjiVpn", "updates");
-        Directory.CreateDirectory(dir);
+        var filePath = Path.Combine(PrepareUpdatesDir(), $"Goji-Setup-{update.Version}.exe");
+        var partialPath = filePath + "." + Guid.NewGuid().ToString("N") + ".part";
         try
         {
-            var dirInfo = new DirectoryInfo(dir);
-            var security = dirInfo.GetAccessControl();
-            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: true);
-            var user = System.Security.Principal.WindowsIdentity.GetCurrent().User;
-            if (user != null)
-                security.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl,
-                    InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
-                    PropagationFlags.None, AccessControlType.Allow));
-            dirInfo.SetAccessControl(security);
+            using var response = await _http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            var total = response.Content.Headers.ContentLength ?? update.SizeBytes ?? -1L;
+            if (total > MaxInstallerBytes) throw new InvalidDataException("Слишком большой установщик.");
+            await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            await using (var file = new FileStream(partialPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                var buffer = new byte[81920];
+                long downloaded = 0;
+                int read;
+                while ((read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+                {
+                    downloaded += read;
+                    if (downloaded > MaxInstallerBytes) throw new InvalidDataException("Слишком большой установщик.");
+                    await file.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                    hash.AppendData(buffer, 0, read);
+                    if (total > 0) progress?.Report((double)downloaded / total);
+                }
+            }
+            if (!string.Equals(Convert.ToHexString(hash.GetHashAndReset()), update.Sha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Контрольная сумма скачанного обновления не совпала.");
+            ct.ThrowIfCancellationRequested();
+            File.Move(partialPath, filePath, overwrite: true);
+            return filePath;
         }
-        catch { /* ACL — лучшее усилие: каталог и так создаётся нами (администратором) */ }
-        return dir;
+        finally
+        {
+            try { File.Delete(partialPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    private static bool IsSha256(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
+
+    private static string PrepareUpdatesDir()
+    {
+        var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        if (string.IsNullOrEmpty(programFiles)) throw new DirectoryNotFoundException("Program Files");
+        // Каталог внутри Program Files наследует системные ACL без записи обычным пользователям.
+        var dir = Directory.CreateDirectory(Path.Combine(programFiles, "Goji VPN Updates"));
+        if ((dir.Attributes & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("Некорректный каталог обновлений.");
+        return dir.FullName;
     }
 
     /// <summary>Запускает скачанный установщик и сразу завершает приложение — установщик сам

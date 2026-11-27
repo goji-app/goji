@@ -297,7 +297,11 @@ fun ConnectScreen(viewModel: ConnectViewModel = hiltViewModel(), onOpenPlans: ()
                 .background(if (target == 1 && sage) GodjiColors.Terracotta else GodjiColors.InkBtn)
                 .clickable(role = Role.Button) { toggle() }
                 .semantics {
-                    contentDescription = if (state.connected || state.connecting) Loc.f.a11yDisconnect else Loc.f.a11yConnect
+                    contentDescription = when {
+                        state.connected -> Loc.f.a11yDisconnect
+                        state.connecting -> Loc.f.a11yCancelConnection
+                        else -> Loc.f.a11yConnect
+                    }
                     stateDescription = when {
                         state.connected -> Loc.f.a11yStateOn
                         state.connecting -> Loc.f.a11yStateConnecting
@@ -499,7 +503,11 @@ private fun ConnectButton(state: ConnectUiState, onClick: () -> Unit) {
             .clickable(interactionSource = pressInteraction, indication = null, role = Role.Button, onClick = onClick)
             // Главная кнопка приложения: TalkBack называет действие и текущее состояние защиты.
             .semantics {
-                contentDescription = if (state.connected || state.connecting) Loc.f.a11yDisconnect else Loc.f.a11yConnect
+                contentDescription = when {
+                    state.connected -> Loc.f.a11yDisconnect
+                    state.connecting -> Loc.f.a11yCancelConnection
+                    else -> Loc.f.a11yConnect
+                }
                 stateDescription = when {
                     state.connected -> Loc.f.a11yStateOn
                     state.connecting -> Loc.f.a11yStateConnecting

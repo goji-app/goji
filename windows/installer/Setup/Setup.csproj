@@ -62,4 +62,25 @@
     <Resource Include="..\..\GodjiVpn\Assets\Images\app.ico"><Link>Assets\Images\app.ico</Link></Resource>
   </ItemGroup>
 
+
+  <Target Name="SignGojiSetupBundle" BeforeTargets="GenerateSingleFileBundle" DependsOnTargets="PrepareForBundle"
+          Condition="'$(SignGojiBundle)' == 'true'">
+    <PropertyGroup>
+      <_GojiSigningDirectory>$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)signed-bundle', '$(MSBuildProjectDirectory)'))</_GojiSigningDirectory>
+    </PropertyGroup>
+    <ItemGroup>
+      <_GojiBundleBinaries Include="@(FilesToBundle)"
+                           Condition="('%(FilesToBundle.Extension)' == '.dll' Or '%(FilesToBundle.Extension)' == '.exe' Or '%(FilesToBundle.Extension)' == '.sys') And '%(FilesToBundle.FullPath)' != '$(AppHostFile)'" />
+    </ItemGroup>
+    <!-- Preserve the runtime packs and NuGet cache. Sign only copies owned by this publish. -->
+    <MakeDir Directories="$(_GojiSigningDirectory)" />
+    <Copy SourceFiles="@(_GojiBundleBinaries)"
+          DestinationFiles="@(_GojiBundleBinaries->'$(_GojiSigningDirectory)\%(RelativePath)')" />
+    <Exec Command="powershell.exe -NoProfile -File &quot;$(MSBuildProjectDirectory)\..\..\sign-binaries.ps1&quot; -Path &quot;$(_GojiSigningDirectory)&quot;" />
+    <ItemGroup>
+      <FilesToBundle Remove="@(_GojiBundleBinaries)" />
+      <FilesToBundle Include="@(_GojiBundleBinaries->'$(_GojiSigningDirectory)\%(RelativePath)')" />
+    </ItemGroup>
+  </Target>
+
 </Project>

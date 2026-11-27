@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 /// Проверка «что видит внешний мир» (порт NetworkDiagnostics.kt).
 ///  - IP через VPN: обычный запрос приложения (оно само идёт через туннель);
@@ -82,15 +83,29 @@ enum LeakChecker {
         guard let vpnIP else {
             return Report(verdict: .error, realIP: realIP, vpnIP: nil, dns: dns, ipLeak: false, dnsLeak: false)
         }
-        let ipLeak = realIP != nil && realIP?.ip == vpnIP.ip
+        let realV4 = realIP.flatMap { IPv4Address($0.ip) }
+        let vpnV4 = IPv4Address(vpnIP.ip)
+        let realV6 = realIP.flatMap { IPv6Address($0.ip) }
+        let vpnV6 = IPv6Address(vpnIP.ip)
+        let comparableV4 = realV4 != nil && vpnV4 != nil
+        let comparableV6 = realV6 != nil && vpnV6 != nil
+        let ipLeak = (comparableV4 && realV4 == vpnV4) || (comparableV6 && realV6 == vpnV6)
         var dnsLeak = false
         if let dns, let realIP {
             let sameIsp = normalize(dns.isp) != nil && normalize(dns.isp) == normalize(realIP.isp)
             let sameCountryAsReal = dns.country != nil && dns.country == realIP.country && realIP.country != vpnIP.country
             dnsLeak = sameIsp || sameCountryAsReal
         }
+        let verdict: Verdict
+        if ipLeak || dnsLeak {
+            verdict = .leak
+        } else if !(comparableV4 || comparableV6) || dns == nil {
+            verdict = .error
+        } else {
+            verdict = .safe
+        }
         return Report(
-            verdict: (ipLeak || dnsLeak) ? .leak : .safe,
+            verdict: verdict,
             realIP: realIP, vpnIP: vpnIP, dns: dns, ipLeak: ipLeak, dnsLeak: dnsLeak
         )
     }

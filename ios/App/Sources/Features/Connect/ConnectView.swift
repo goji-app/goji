@@ -97,11 +97,11 @@ struct ConnectView: View {
                     .background(RoundedRectangle(cornerRadius: 2).fill(button))
             }
             .buttonStyle(.plain)
-            .disabled(store.nodes.isEmpty && vpn.phase == .disconnected)
+            .disabled(vpn.phase == .disconnecting || (store.nodes.isEmpty && vpn.phase == .disconnected))
             .padding(.horizontal, 20)
             .padding(.bottom, 12)
-            .accessibilityLabel(vpn.phase == .disconnected ? L("connect.cta.on") : L("connect.cta.off"))
-            .accessibilityHint(vpn.phase == .disconnected ? L("connect.a11y.connect") : L("connect.a11y.disconnect"))
+            .accessibilityLabel(buttonText)
+            .accessibilityHint(vpn.phase == .disconnected ? L("connect.a11y.connect") : vpn.phase == .connected ? L("connect.a11y.disconnect") : "")
         }
         .background(fill.ignoresSafeArea())
         .animation(.easeInOut(duration: 0.5), value: state)

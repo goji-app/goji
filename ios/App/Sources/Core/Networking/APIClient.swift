@@ -46,7 +46,7 @@ final class APIClient {
         config.timeoutIntervalForRequest = 20
         config.timeoutIntervalForResource = 60
         config.waitsForConnectivity = false
-        session = URLSession(configuration: config)
+        session = URLSession(configuration: config, delegate: RejectAPIRedirects(), delegateQueue: nil)
     }
 
     // MARK: - Общий запрос
@@ -229,6 +229,14 @@ final class APIClient {
         }
         append("--\(boundary)--\r\n")
         _ = try await send(method: "POST", path: path, body: body, contentType: "multipart/form-data; boundary=\(boundary)")
+    }
+}
+
+private final class RejectAPIRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }
 

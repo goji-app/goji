@@ -41,6 +41,7 @@ import javax.inject.Inject
 data class SettingsUiState(
     val updateChecking: Boolean = false,
     val updateChecked: Boolean = false,
+    val updateCheckFailed: Boolean = false,
     val updateAvailable: UpdateInfo? = null,
     val updateDownloading: Boolean = false,
     val updateDownloadProgress: Int = 0,
@@ -213,10 +214,16 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun checkForUpdate() {
-        _state.value = _state.value.copy(updateChecking = true)
+        if (_state.value.updateChecking) return
+        _state.value = _state.value.copy(updateChecking = true, updateCheckFailed = false)
         viewModelScope.launch {
-            val update = AppUpdateChecker.checkForUpdate()
-            _state.value = _state.value.copy(updateChecking = false, updateChecked = true, updateAvailable = update)
+            val result = AppUpdateChecker.checkSources()
+            _state.value = _state.value.copy(
+                updateChecking = false,
+                updateChecked = result.reachedSource,
+                updateCheckFailed = !result.reachedSource,
+                updateAvailable = result.update
+            )
         }
     }
 

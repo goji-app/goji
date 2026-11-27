@@ -78,6 +78,7 @@ object NetworkModule {
     @Named("refresh")
     fun provideRefreshOkHttpClient(): OkHttpClient =
         OkHttpClient.Builder()
+            .followRedirects(false)
             .proxySelector(GodjiVpnService.tunnelAwareProxySelector())
             .build()
 
@@ -166,16 +167,12 @@ object NetworkModule {
     @Singleton
     fun provideOkHttpClient(authInterceptor: Interceptor, tokenAuthenticator: Authenticator): OkHttpClient {
         val logging = HttpLoggingInterceptor().apply {
-            // BODY — удобно для отладки, но логирует заголовки в plaintext. Не забудьте
-            // переключить на NONE/BASIC в релизной сборке. Токены (Authorization, Cookie
-            // refresh-запроса) вырезаем даже в DEBUG — logcat читается с консоли ADB
-            // и другими приложениями на рутованных прошивках.
-            level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BODY
+            // Даже в отладочной сборке тело запроса может содержать почту и одноразовый код.
+            level = if (BuildConfig.DEBUG) HttpLoggingInterceptor.Level.BASIC
                     else HttpLoggingInterceptor.Level.NONE
-            redactHeader("Authorization")
-            redactHeader("Cookie")
         }
         return OkHttpClient.Builder()
+            .followRedirects(false)
             .addInterceptor(authInterceptor)
             .addInterceptor(logging)
             .authenticator(tokenAuthenticator)

@@ -190,7 +190,10 @@
             </controls:GlassPanel>
         </StackPanel>
 
-        <StackPanel Margin="28,26,28,12" Visibility="{Binding IsConnectionPage, Converter={StaticResource BoolToVisibilityConverter}}">
+        <!-- Строк стало больше, чем влезает в фиксированное окно (920×580) — страница скроллится. -->
+        <ScrollViewer Margin="28,26,28,12" VerticalScrollBarVisibility="Auto"
+                      Visibility="{Binding IsConnectionPage, Converter={StaticResource BoolToVisibilityConverter}}">
+          <StackPanel>
             <StackPanel Orientation="Horizontal">
                 <Button Style="{StaticResource BackButton}"/>
                 <TextBlock Text="{loc:T 'Подключение'}" Style="{StaticResource SubTitle}"/>
@@ -306,7 +309,8 @@
                                 Command="{Binding OpenBypassAppsCommand}"/>
                 </StackPanel>
             </controls:GlassPanel>
-        </StackPanel>
+          </StackPanel>
+        </ScrollViewer>
 
         <StackPanel Margin="28,26,28,12" Visibility="{Binding IsSecurityPage, Converter={StaticResource BoolToVisibilityConverter}}">
             <StackPanel Orientation="Horizontal">

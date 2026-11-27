@@ -46,7 +46,12 @@ dotnet build GodjiVpn/GodjiVpn.csproj -c Release   # проверить, что 
 ./build-installer.ps1                              # dist/GodjiVpn-Setup-<версия>.exe
 ```
 
-`build-installer.ps1` сначала сверяет ядро с `Runtime/SHA256SUMS` и останавливается, если файлы не те. Версия установщика берётся из `GodjiVpn.csproj`.
+Для установщика нужен SignTool из Windows SDK в `PATH` или по пути в `GOJI_SIGNTOOL_PATH`. Настройте один из способов подписи:
+
+- Сертификат подписи кода от доверенного центра с доступным закрытым ключом в `Cert:\CurrentUser\My`. Укажите отпечаток в `GOJI_SIGN_CERT_THUMBPRINT`.
+- Microsoft Artifact Signing с профилем Public Trust и настроенной аутентификацией. Укажите пути к `Azure.CodeSigning.Dlib.dll` и к JSON с настройками профиля в `GOJI_ARTIFACT_SIGNING_DLIB` и `GOJI_ARTIFACT_SIGNING_METADATA`.
+
+`build-installer.ps1` сверяет ядро с `Runtime/SHA256SUMS`, подписывает файлы приложения после обфускации и подписывает готовый установщик перед записью в `dist`. Версия установщика берётся из `GodjiVpn.csproj`.
 
 **Просмотр интерфейса без VPN** (не трогает сеть и аккаунт): запустить собранный `GodjiVpn.exe` с `__COMPAT_LAYER=RunAsInvoker`, `GODJI_UI_PREVIEW=1` и по желанию `GODJI_UI_PREVIEW_THEME=light|dark`, `GODJI_UI_PREVIEW_DEMO=1`, `GODJI_UI_PREVIEW_SCREEN=onboarding|login|verify`, `GODJI_UI_PREVIEW_TAB`.
 

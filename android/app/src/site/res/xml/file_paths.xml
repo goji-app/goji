@@ -1,7 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Открывает доступ через FileProvider только к скачанному APK обновления (см.
-     AppUpdateDownloader) — самой Downloads-папке приложения на внешнем хранилище,
-     ничему больше. -->
+<!-- Установщик получает только проверенную копию APK из закрытого кэша приложения. -->
 <paths>
-    <external-files-path name="updates" path="Download/" />
+    <cache-path name="updates" path="verified-updates/" />
 </paths>

@@ -238,7 +238,7 @@
 "leak.dns" = "DNS resolver";
 "leak.ip_leak" = "The VPN address matches your real one — reconnect.";
 "leak.dns_leak" = "DNS queries seem to go through your provider.";
-"leak.verdict.safe" = "No leaks found";
+"leak.verdict.safe" = "No leaks found in checked data";
 "leak.verdict.leak" = "Leak detected";
 "leak.verdict.off" = "VPN is off — this is your real address";
 "leak.verdict.error" = "Couldn't get data, please try again";

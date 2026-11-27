@@ -268,11 +268,11 @@ VPN-ядро	VPN core	VPN 内核
 недоступен	unavailable	不可用
 Не удалось обновить подписку — проверьте соединение	Could not refresh the subscription — check your connection	无法刷新订阅——请检查网络
 Подписка обновлена	Subscription refreshed	订阅已刷新
-Всё защищено	All protected	一切受保护
+В проверенных данных утечек нет	No leaks found in checked data	已检查的数据中未发现泄漏
 Найдена утечка	Leak found	发现泄漏
 VPN выключен	VPN is off	VPN 已关闭
 Не удалось проверить	Could not check	无法检测
-Сайты видят IP сервера VPN, DNS-запросы тоже идут через туннель.	Sites see the VPN server's IP, and DNS requests also go through the tunnel.	网站看到的是 VPN 服务器 IP，DNS 请求也经过隧道。
+Проверены показанные IP-адреса и DNS. Другое семейство IP в этот замер не входит.	The displayed IP addresses and DNS were checked. The other IP family was not measured.	已检查所显示的 IP 地址和 DNS。本次未测量另一种 IP 协议。
 Сайты и провайдер видят твой настоящий IP. Включи VPN и проверь ещё раз.	Sites and your provider see your real IP. Turn on the VPN and check again.	网站和运营商能看到你的真实 IP。请开启 VPN 后重试。
 Через туннель не пришёл ответ. Проверь соединение и попробуй ещё раз.	No response came through the tunnel. Check the connection and try again.	隧道无响应。请检查连接后重试。
 Сайты видят твой настоящий IP.	Sites see your real IP.	网站能看到你的真实 IP。

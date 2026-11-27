@@ -14,6 +14,7 @@ import org.json.JSONObject
 import xyz.gojihub.vpn.util.AppLogger
 import xyz.gojihub.vpn.util.LogCategory
 import xyz.gojihub.vpn.vpn.GodjiVpnService
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
@@ -79,19 +80,34 @@ class NetworkDiagnostics @Inject constructor(
             val vpnIp = vpn.await()
             val dnsInfo = dns.await()
             val vpnDns = readVpnDnsServers()
-            // "Всё защищено" без проверенного DNS было бы голословным — тогда честно "не удалось".
-            if (vpnIp == null || dnsInfo == null) {
-                return@coroutineScope Report(Verdict.ERROR, realIp, vpnIp, dnsInfo, false, false, vpnDns)
-            }
-            val ipLeak = realIp != null && realIp.ip == vpnIp.ip
-            val dnsLeak = dnsInfo != null && realIp != null && isDnsLeak(dnsInfo, realIp, vpnIp)
-            val dnsViaIsp = dnsLeak && sameIsp(dnsInfo!!, realIp!!)
+            val realAddress = parseAddress(realIp?.ip)
+            val vpnAddress = parseAddress(vpnIp?.ip)
+            val comparable = realAddress != null && vpnAddress != null && realAddress.javaClass == vpnAddress.javaClass
+            val ipLeak = comparable && realAddress == vpnAddress
+            val dnsLeak = dnsInfo != null && realIp != null && vpnIp != null && isDnsLeak(dnsInfo, realIp, vpnIp)
+            val dnsViaIsp = dnsLeak && sameIsp(dnsInfo, realIp)
             Report(
-                verdict = if (ipLeak || dnsLeak) Verdict.LEAK else Verdict.SAFE,
+                verdict = when {
+                    ipLeak || dnsLeak -> Verdict.LEAK
+                    !comparable || dnsInfo == null -> Verdict.ERROR
+                    else -> Verdict.SAFE
+                },
                 realIp = realIp, vpnIp = vpnIp, dns = dnsInfo,
                 ipLeak = ipLeak, dnsLeak = dnsLeak, dnsViaIsp = dnsViaIsp, vpnDnsServers = vpnDns
             )
         }
+    }
+
+    private fun parseAddress(value: String?): InetAddress? {
+        if (value == null || !value.matches(Regex("[0-9a-fA-F:.]+")) ||
+            (':' !in value && '.' !in value)) return null
+        if (':' in value) return runCatching { InetAddress.getByName(value) }.getOrNull()
+        val octets = value.split('.')
+        if (octets.size != 4) return null
+        val bytes = octets.map { octet ->
+            octet.toIntOrNull()?.takeIf { it in 0..255 }?.toByte() ?: return null
+        }.toByteArray()
+        return InetAddress.getByAddress(bytes)
     }
 
     /** Утечка DNS: резолвер у того же провайдера, что и настоящий IP, — или в стране
@@ -116,15 +132,14 @@ class NetworkDiagnostics @Inject constructor(
     private fun fetchIp(client: OkHttpClient): IpInfo? = fetchIpWhoIs(client) ?: fetchIpApi(client)
 
     private fun fetchIpApi(client: OkHttpClient): IpInfo? = runCatching {
-        client.newCall(Request.Builder().url("http://ip-api.com/json?fields=status,query,country,isp").build()).execute().use { response ->
+        client.newCall(Request.Builder().url("https://ipapi.co/json/").build()).execute().use { response ->
             if (!response.isSuccessful) return@use null
             val json = JSONObject(response.body?.string().orEmpty())
-            if (json.optString("status") != "success") return@use null
-            val ip = json.optString("query").takeIf { it.isNotBlank() } ?: return@use null
+            val ip = json.optString("ip").takeIf { it.isNotBlank() } ?: return@use null
             IpInfo(
                 ip = ip,
-                country = json.optString("country").takeIf { it.isNotBlank() }?.removePrefix("The "),
-                isp = json.optString("isp").takeIf { it.isNotBlank() }
+                country = json.optString("country_name").takeIf { it.isNotBlank() }?.removePrefix("The "),
+                isp = json.optString("org").takeIf { it.isNotBlank() }
             )
         }
     }.onFailure { AppLogger.e(appContext, LogCategory.SUBSCRIPTION, TAG, "fetchIpApi failed", it) }.getOrNull()

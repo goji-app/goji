@@ -16,6 +16,9 @@
 # Запуск: powershell -NoProfile -ExecutionPolicy Bypass -File build-installer.ps1
 # Время: ~35 мин (LZMA-кодирование payload) + ~10 мин (publish/обфускация/публикация).
 
+[CmdletBinding()]
+param([switch]$Unsigned)
+
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
 $proj = Join-Path $root "GodjiVpn\GodjiVpn.csproj"
@@ -24,6 +27,13 @@ $publishDir = Join-Path $root "publish_stage"
 $uninsDir = Join-Path $root "setup_stage_unins"
 $fullDir = Join-Path $root "setup_stage_full"
 $payloadBin = Join-Path $root "installer\Setup\payload.bin"
+$signBinaries = Join-Path $root "sign-binaries.ps1"
+
+if ($Unsigned) {
+    Write-Warning "Building without Goji Authenticode signatures (-Unsigned)."
+} else {
+    & $signBinaries -CheckConfiguration
+}
 
 Write-Host "== Проверка ядра (Runtime\SHA256SUMS) ==" -ForegroundColor Cyan
 # xray.exe и sing-box.exe в git не хранятся — сверяем, что в установщик уйдут именно те версии.
@@ -77,6 +87,11 @@ try {
 }
 Remove-Item -Recurse -Force (Join-Path $root "publish_stage_obf") -ErrorAction SilentlyContinue
 
+if (-not $Unsigned) {
+    Write-Host "== Подпись файлов приложения после обфускации ==" -ForegroundColor Cyan
+    & $signBinaries -Path $publishDir
+}
+
 # Версия — из GodjiVpn.csproj, чтобы установщик не отставал от приложения.
 $version = ([xml](Get-Content $proj -Raw)).Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
 if (-not $version) { throw "Не нашёл <Version> в $proj" }
@@ -97,13 +112,17 @@ dotnet run --project (Join-Path $root "installer\PayloadTool\PayloadTool.csproj"
 if ($LASTEXITCODE -ne 0) { throw "decodecheck не прошёл — payload повреждён" }
 
 Write-Host "== Установщик (GodjiSetup с payload) -> dist\GodjiVpn-Setup-$version.exe ==" -ForegroundColor Cyan
-dotnet publish $setupProj -c Release -r win-x64 -p:EmbedPayload=true -p:Version=$version -o $fullDir
+dotnet publish $setupProj -c Release -r win-x64 -p:EmbedPayload=true "-p:SignGojiBundle=$(-not $Unsigned)" -p:Version=$version -o $fullDir
 if ($LASTEXITCODE -ne 0) { throw "publish установщика завершился с ошибкой" }
 Remove-Item -Force (Join-Path $fullDir "*.pdb") -ErrorAction SilentlyContinue
 
 $outExe = Join-Path $root "dist\GodjiVpn-Setup-$version.exe"
 New-Item -ItemType Directory -Force (Join-Path $root "dist") | Out-Null
-Move-Item -Force (Join-Path $fullDir "GodjiSetup.exe") $outExe
+$setupExe = Join-Path $fullDir "GodjiSetup.exe"
+if (-not $Unsigned) {
+    & $signBinaries -Path $setupExe
+}
+Move-Item -Force $setupExe $outExe
 
 Write-Host "== Уборка промежуточных папок ==" -ForegroundColor Cyan
 Remove-Item -Recurse -Force $publishDir, $uninsDir, $fullDir, $payloadBin, `

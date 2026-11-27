@@ -104,7 +104,7 @@ public sealed partial class SettingsViewModel : ObservableObject
     public bool LeakOk => LeakReport?.Verdict == NetworkDiagnostics.Verdict.Safe;
     public string LeakTitle => LeakReport?.Verdict switch
     {
-        NetworkDiagnostics.Verdict.Safe => Loc.T("Всё защищено"),
+        NetworkDiagnostics.Verdict.Safe => Loc.T("В проверенных данных утечек нет"),
         NetworkDiagnostics.Verdict.Leak => Loc.T("Найдена утечка"),
         NetworkDiagnostics.Verdict.VpnOff => Loc.T("VPN выключен"),
         _ => Loc.T("Не удалось проверить")
@@ -116,9 +116,9 @@ public sealed partial class SettingsViewModel : ObservableObject
             if (LeakReport is not { } r) return "";
             return r.Verdict switch
             {
-                NetworkDiagnostics.Verdict.Safe => Loc.T("Сайты видят IP сервера VPN, DNS-запросы тоже идут через туннель."),
+                NetworkDiagnostics.Verdict.Safe => Loc.T("Проверены показанные IP-адреса и DNS. Другое семейство IP в этот замер не входит."),
                 NetworkDiagnostics.Verdict.VpnOff => Loc.T("Сайты и провайдер видят твой настоящий IP. Включи VPN и проверь ещё раз."),
-                NetworkDiagnostics.Verdict.Error => Loc.T("Через туннель не пришёл ответ. Проверь соединение и попробуй ещё раз."),
+                NetworkDiagnostics.Verdict.Error => Loc.T("Не удалось завершить замеры IP и DNS. Проверь соединение и попробуй ещё раз."),
                 _ => string.Join(" ", new[]
                 {
                     r.IpLeak ? Loc.T("Сайты видят твой настоящий IP.") : null,

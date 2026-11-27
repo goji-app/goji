@@ -51,14 +51,15 @@ public sealed class NetworkDiagnostics
         var vpnIp = await vpnTask;
         var dns = await dnsTask;
 
-        // "Всё защищено" без проверенного DNS было бы голословным — тогда честно "не удалось".
-        if (vpnIp == null || dns == null)
-            return new Report(Verdict.Error, realIp, vpnIp, dns, false, false, false);
-
-        var ipLeak = realIp != null && realIp.Ip == vpnIp.Ip;
-        var dnsLeak = realIp != null && IsDnsLeak(dns, realIp, vpnIp);
-        var dnsViaIsp = dnsLeak && SameIsp(dns, realIp!);
-        return new Report(ipLeak || dnsLeak ? Verdict.Leak : Verdict.Safe, realIp, vpnIp, dns, ipLeak, dnsLeak, dnsViaIsp);
+        var realAddress = IPAddress.TryParse(realIp?.Ip, out var local) ? local : null;
+        var vpnAddress = IPAddress.TryParse(vpnIp?.Ip, out var exit) ? exit : null;
+        var comparable = realAddress != null && vpnAddress != null &&
+            realAddress.AddressFamily == vpnAddress.AddressFamily;
+        var ipLeak = comparable && realAddress!.Equals(vpnAddress);
+        var dnsLeak = dns != null && realIp != null && vpnIp != null && IsDnsLeak(dns, realIp, vpnIp);
+        var dnsViaIsp = dnsLeak && SameIsp(dns!, realIp!);
+        var verdict = ipLeak || dnsLeak ? Verdict.Leak : !comparable || dns == null ? Verdict.Error : Verdict.Safe;
+        return new Report(verdict, realIp, vpnIp, dns, ipLeak, dnsLeak, dnsViaIsp);
     }
 
     private static HttpClient CreateDirectClient(string? bindIp)

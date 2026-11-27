@@ -182,7 +182,7 @@
             <!-- ‹ ОТКЛЮЧИТЬ › — смена страны стрелками, кнопка посередине -->
             <Grid Grid.Row="2" ColumnDefinitions="Auto,*,Auto" Margin="28,0,28,28">
                 <Button Grid.Column="0" Classes="arrow" Content="‹" Command="{Binding PrevServerCommand}" AutomationProperties.Name="{loc:T 'Предыдущая страна'}"/>
-                <Button Grid.Column="1" Classes="flat" Margin="8,0" Command="{Binding ToggleCommand}" ToolTip.Tip="⌘⇧G" AutomationProperties.Name="{loc:T 'Подключение'}"
+                <Button Grid.Column="1" Classes="flat" Margin="8,0" Command="{Binding ToggleCommand}" ToolTip.Tip="⌘⇧G" AutomationProperties.Name="{Binding ToggleLabel}"
                         Content="{Binding ToggleLabel}" FontFamily="{DynamicResource Mono}" FontWeight="Bold" FontSize="{s:Fs 14}"/>
                 <Button Grid.Column="2" Classes="arrow" Content="›" Command="{Binding NextServerCommand}" AutomationProperties.Name="{loc:T 'Следующая страна'}"/>
             </Grid>

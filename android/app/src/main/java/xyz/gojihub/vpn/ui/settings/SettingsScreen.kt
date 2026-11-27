@@ -727,7 +727,11 @@ private fun UpdateSectionContent(state: SettingsUiState, viewModel: SettingsView
         else -> {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    if (state.updateChecked) Loc.s.updateUpToDate else Loc.s.settingsVersionShort(state.appVersion),
+                    when {
+                        state.updateCheckFailed -> Loc.s.updateCheckFailed
+                        state.updateChecked -> Loc.s.updateUpToDate
+                        else -> Loc.s.settingsVersionShort(state.appVersion)
+                    },
                     color = GodjiColors.TextSecondary, fontWeight = FontWeight.Medium, fontSize = 12.sp,
                     modifier = Modifier.weight(1f)
                 )

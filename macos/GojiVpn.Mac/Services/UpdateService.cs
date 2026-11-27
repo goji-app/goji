@@ -14,7 +14,7 @@ namespace GodjiVpn.Services;
 /// релиза (release.Body), рендерится через Utils/RichContent.cs на стороне ViewModel — тот же
 /// рендерер, что и у новостей, GitHub-флейвор Markdown он покрывает разумно (заголовки, списки,
 /// жирный/курсив, ссылки — то немногое, чем обычно пишут release notes). Sha256 — из манифеста
-/// сайта загрузки; у GitHub-ассетов его нет, там проверяется размер.</summary>
+/// сайта загрузки или метаданных GitHub Releases.</summary>
 public sealed record UpdateInfo(Version Version, string VersionLabel, string Changelog, string DownloadUrl, string FileName, long? SizeBytes, string? Sha256 = null);
 
 /// <summary>
@@ -32,6 +32,7 @@ public sealed class UpdateService
     /// latest.json и сборки. Пробуем по порядку, GitHub — запасной путь. Новое зеркало = новая строка.</summary>
     private static readonly string[] MirrorSites = { GojiHosts.DownloadUrl };
     private const string ReleasesApiUrl = "https://api.github.com/repos/goji-app/goji-vpn/releases/latest";
+    private const long MaxArchiveBytes = 512L * 1024 * 1024;
 
     private readonly HttpClient _http;
 
@@ -46,25 +47,24 @@ public sealed class UpdateService
         _http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
     }
 
-    /// <returns>null — обновлений нет, либо проверка не удалась (сайт и GitHub недоступны,
-    /// версия не распарсилась и т.п. — не критично, просто тихо пропускаем, как и у
-    /// broadcasts/referrals).</returns>
+    /// <returns>Последнее обновление или null, если доступные источники подтвердили текущую версию.</returns>
     public async Task<UpdateInfo?> CheckForUpdateAsync(CancellationToken ct = default)
     {
-        UpdateInfo? latest = null;
-        foreach (var site in MirrorSites)
-        {
-            latest = await FetchFromSiteAsync(site, ct).ConfigureAwait(false);
-            if (latest != null) break;
-        }
-        latest ??= await FetchFromGitHubAsync(ct).ConfigureAwait(false);
-        return latest != null && latest.Version.CompareTo(CurrentVersion) > 0 ? latest : null;
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(12));
+        var results = await Task.WhenAll(
+            MirrorSites.Select(site => FetchFromSiteAsync(site, timeout.Token))
+                .Append(FetchFromGitHubAsync(timeout.Token))).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
+
+        var latest = results.OfType<UpdateInfo>().OrderByDescending(update => update.Version).FirstOrDefault();
+        if (latest == null)
+            throw new HttpRequestException("Ни один источник обновлений не ответил корректным манифестом.");
+        return latest.Version.CompareTo(CurrentVersion) > 0 ? latest : null;
     }
 
-    /// <summary>Архитектура этого Mac в именах сборок: …-macOS-arm64.zip (Apple Silicon) или …-macOS-x64.zip (Intel).</summary>
     private static string MacArch => RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "arm64" : "x64";
 
-    /// <summary>Пути файлов в манифесте относительные — сборку качаем с того же зеркала, что ответило.</summary>
     private async Task<UpdateInfo?> FetchFromSiteAsync(string site, CancellationToken ct)
     {
         try
@@ -79,9 +79,10 @@ public sealed class UpdateService
             var fileName = Path.GetFileName(file.Name);
             if (string.IsNullOrEmpty(fileName)) return null;
 
+            if (!IsSha256(file.Sha256)) return null;
             return new UpdateInfo(version, platform.Version, platform.Notes, $"{site}/{file.Path.TrimStart('/')}",
                 fileName, file.Size,
-                string.IsNullOrWhiteSpace(file.Sha256) ? null : file.Sha256.Trim());
+                file.Sha256);
         }
         catch { return null; }
     }
@@ -97,71 +98,70 @@ public sealed class UpdateService
             if (!Version.TryParse(tag, out var version)) return null;
 
             var asset = release.Assets.FirstOrDefault(a => a.Name.EndsWith($"-macOS-{MacArch}.zip", StringComparison.OrdinalIgnoreCase));
-            if (asset == null) return null;
+            const string prefix = "sha256:";
+            if (asset?.Digest is not { } digest || !digest.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+                !asset.BrowserDownloadUrl.StartsWith("https://github.com/goji-app/goji-vpn/releases/download/", StringComparison.Ordinal))
+                return null;
+            var sha256 = digest[prefix.Length..];
+            if (!IsSha256(sha256)) return null;
 
-            return new UpdateInfo(version, tag, release.Body, asset.BrowserDownloadUrl, Path.GetFileName(asset.Name), asset.Size);
+            return new UpdateInfo(version, tag, release.Body, asset.BrowserDownloadUrl, Path.GetFileName(asset.Name), asset.Size, sha256);
         }
         catch { return null; }
     }
 
-    /// <returns>Путь к скачанному установщику во временной папке.</returns>
+    /// <returns>Путь к проверенному архиву в папке «Загрузки».</returns>
     public async Task<string> DownloadAsync(UpdateInfo update, IProgress<double>? progress, CancellationToken ct = default)
     {
+        if (!IsSha256(update.Sha256))
+            throw new InvalidDataException("Источник не предоставил SHA-256 обновления.");
+        if (!Uri.TryCreate(update.DownloadUrl, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
+            throw new InvalidDataException("Для загрузки обновления требуется HTTPS.");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromMinutes(15));
+        ct = timeout.Token;
         // В "Загрузки": пользователь сам заменяет приложение в "Программах" (без подписи Apple
         // автоматическая замена бандла на месте ненадёжна).
         var downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
         Directory.CreateDirectory(downloads);
-        // Только имя файла — манифест/ассет не должны уводить запись выше "Загрузок".
-        var tempPath = Path.Combine(downloads, Path.GetFileName(update.FileName));
-        using var response = await _http.GetAsync(update.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
-        var total = response.Content.Headers.ContentLength ?? update.SizeBytes ?? -1L;
-
-        await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-        await using var file = File.Create(tempPath);
-        var buffer = new byte[81920];
-        long downloaded = 0;
-        int read;
-        while ((read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+        var tempPath = Path.Combine(downloads, $"Goji-{update.Version}-macOS-{MacArch}.zip");
+        var partialPath = tempPath + "." + Guid.NewGuid().ToString("N") + ".part";
+        try
         {
-            await file.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
-            downloaded += read;
-            if (total > 0) progress?.Report((double)downloaded / total);
-        }
-
-        // Целостность: sha256 обязателен, когда манифест его даёт; для GitHub-ассетов хэша нет —
-        // сверяем хотя бы размер. Нет ни того ни другого — обновление не устанавливаем.
-        if (!string.IsNullOrWhiteSpace(update.Sha256))
-        {
-            string actualHex;
-            using (var hashed = File.OpenRead(tempPath))
-                actualHex = Convert.ToHexString(await SHA256.HashDataAsync(hashed, ct).ConfigureAwait(false));
-            if (!actualHex.Equals(update.Sha256, StringComparison.OrdinalIgnoreCase))
+            using var response = await _http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            var total = response.Content.Headers.ContentLength ?? update.SizeBytes ?? -1L;
+            if (total > MaxArchiveBytes) throw new InvalidDataException("Слишком большой архив обновления.");
+            await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            await using (var file = new FileStream(partialPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                TryDelete(tempPath);
-                throw new InvalidOperationException("Контрольная сумма скачанного обновления не совпала — установка отменена, попробуйте ещё раз.");
+                var buffer = new byte[81920];
+                long downloaded = 0;
+                int read;
+                while ((read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+                {
+                    downloaded += read;
+                    if (downloaded > MaxArchiveBytes) throw new InvalidDataException("Слишком большой архив обновления.");
+                    await file.WriteAsync(buffer.AsMemory(0, read), ct).ConfigureAwait(false);
+                    hash.AppendData(buffer, 0, read);
+                    if (total > 0) progress?.Report((double)downloaded / total);
+                }
             }
+            if (!string.Equals(Convert.ToHexString(hash.GetHashAndReset()), update.Sha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Контрольная сумма скачанного обновления не совпала.");
+            ct.ThrowIfCancellationRequested();
+            File.Move(partialPath, tempPath, overwrite: true);
+            return tempPath;
         }
-        else
+        finally
         {
-            var expectedSize = update.SizeBytes ?? total;
-            if (expectedSize <= 0 || downloaded != expectedSize)
-            {
-                TryDelete(tempPath);
-                throw new InvalidOperationException("Скачанное обновление не совпало по размеру — установка отменена, попробуйте ещё раз.");
-            }
+            try { File.Delete(partialPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
-        return tempPath;
     }
 
-    private static void TryDelete(string path)
-    {
-        try { if (File.Exists(path)) File.Delete(path); } catch { /* лучшее усилие */ }
-    }
+    private static bool IsSha256(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
 
-    /// <summary>Запускает скачанный установщик и сразу завершает приложение — установщик сам
-    /// закрыл бы ещё оставшийся процесс через AppMutex/CloseApplications=yes, но самостоятельное
-    /// завершение чище и без гонки за файлы.</summary>
     /// <summary>Показывает скачанный архив в Finder — дальше пользователь распаковывает его и
     /// переносит приложение в "Программы" поверх старого.</summary>
     public static void RevealInFinder(string path)
