@@ -2,8 +2,6 @@ package xyz.gojihub.vpn
 
 import android.app.Application
 import android.os.Build
-import xyz.gojihub.vpn.update.AppUpdateChecker
-import xyz.gojihub.vpn.update.AppUpdateNotifier
 import xyz.gojihub.vpn.update.UpdateCheckWorker
 import xyz.gojihub.vpn.subscription.PingProcessService
 import java.io.File
@@ -148,10 +146,6 @@ class GodjiApplication : Application(), Configuration.Provider, ImageLoaderFacto
         // обновлять приложение в обход своего механизма, поэтому в play его нет вовсе.
         if (BuildConfig.ENABLE_SELF_UPDATE) {
             scheduleUpdateCheck()
-            // Разовая проверка сразу после запуска — периодический воркер проверит в течение суток.
-            CoroutineScope(Dispatchers.IO).launch {
-                AppUpdateChecker.checkForUpdate()?.let { AppUpdateNotifier.notifyIfNew(this@GodjiApplication, it) }
-            }
         } else {
             WorkManager.getInstance(this).cancelUniqueWork(UpdateCheckWorker.UNIQUE_WORK_NAME)
         }
@@ -161,8 +155,8 @@ class GodjiApplication : Application(), Configuration.Provider, ImageLoaderFacto
         // набор runetfreedom, а не только общий, встроенный в assets (см. GeoAssets).
         // Только если давно не проверяли: раньше ~26 МБ геоданных скачивались заново при КАЖДОМ
         // старте процесса (запуск приложения, перезапуск после выгрузки системой, Always-on).
-        CoroutineScope(Dispatchers.IO).launch { GeoDataDownloader.refresh(this@GodjiApplication, maxAgeMs = TimeUnit.HOURS.toMillis(24)) }
-        CoroutineScope(Dispatchers.IO).launch { MobileWhitelistDownloader.refresh(this@GodjiApplication, maxAgeMs = TimeUnit.DAYS.toMillis(7)) }
+        CoroutineScope(Dispatchers.IO).launch { GeoDataDownloader.refresh(this@GodjiApplication) }
+        CoroutineScope(Dispatchers.IO).launch { MobileWhitelistDownloader.refresh(this@GodjiApplication) }
 
         // Уведомление о новой новости (см. BroadcastNotifier, вызывается изнутри
         // subscriptionRepository.refresh()) иначе появлялось бы только раз в час (фоновый
@@ -223,9 +217,7 @@ class GodjiApplication : Application(), Configuration.Provider, ImageLoaderFacto
         )
     }
 
-    /** Раз в сутки — новые версии выходят не так часто, чтобы проверять чаще; ручная
-     *  проверка в Настройках и разовый запуск в onCreate() (см. выше) покрывают случай
-     *  "хочу узнать прямо сейчас". */
+    /** Автоматическая проверка раз в сутки. Ручная проверка доступна в настройках. */
     private fun scheduleUpdateCheck() {
         val request = PeriodicWorkRequestBuilder<UpdateCheckWorker>(24, TimeUnit.HOURS)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())

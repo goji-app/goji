@@ -11,6 +11,8 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -132,6 +134,14 @@ class ConnectViewModel @Inject constructor(
         .callTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
         .build()
     private var qualityJob: Job? = null
+    private val diagnosticsVisible = MutableStateFlow(false)
+    private var handlesNetworkChanges = false
+    private var cellularProbeJob: Job? = null
+
+    fun setDiagnosticsVisible(visible: Boolean) {
+        if (visible) handlesNetworkChanges = true
+        diagnosticsVisible.value = visible
+    }
 
     private val _state = MutableStateFlow(ConnectUiState())
     val state: StateFlow<ConnectUiState> = _state
@@ -203,7 +213,9 @@ class ConnectViewModel @Inject constructor(
         viewModelScope.launch {
             // Скорость и таймер раз в секунду нужны только на видимом экране: в свёрнутом
             // приложении ViewModel жива, и раньше этот цикл будил процессор впустую.
-            combine(GodjiVpnService.isRunning, AppVisibility.visible) { running, visible -> running && visible }
+            combine(GodjiVpnService.isRunning, AppVisibility.visible, diagnosticsVisible) { running, visible, onConnectScreen ->
+                running && visible && onConnectScreen
+            }
                 .collect { active ->
                     if (active) { startSpeedPolling(); startQualityProbe() } else { stopSpeedPolling(); stopQualityProbe() }
                 }
@@ -305,7 +317,8 @@ class ConnectViewModel @Inject constructor(
         lastNetState = net
         val s = _state.value
         _state.value = s.copy(netState = net)
-        if (prev == null || prev == net) return
+        if (prev == null || prev == net || !handlesNetworkChanges) return
+        cellularProbeJob?.cancel()
 
         if (net == NetState.JAMMED) {
             val ru = russianNode()
@@ -336,27 +349,22 @@ class ConnectViewModel @Inject constructor(
                 xyz.gojihub.vpn.journal.NetworkJournal.log(xyz.gojihub.vpn.journal.NetworkJournal.Kind.SWITCH_WIFI_RESTORED, subscriptionRepository.selectedNode()?.name?.let(::stripLeadingFlag).orEmpty())
                 _state.value = _state.value.copy(banner = Loc.s.bannerWifiRestored, bannerKind = BannerKind.SUCCESS)
             }
-        } else if (net == NetState.CELLULAR) {
-            viewModelScope.launch { maybeSwitchToLte() }
+        } else if (net == NetState.CELLULAR && GodjiVpnService.isRunning.value) {
+            cellularProbeJob = viewModelScope.launch { maybeSwitchToLte() }
         }
     }
 
-    /** При появлении мобильной сети выбираем между двумя узлами-балансировщиками провайдера:
-     *  «Автовыбор серверов EU», если хоть один европейский узел живой (сам балансировщик
-     *  внутри переберёт резервные аутбаунды, см. PingRepository), и «Автовыбор LTE» (он
-     *  настроен именно под мобильные сети), если по мобильной сети Европа вообще не пингуется.
-     *  «Европейские» здесь = любой узел с реальной геометкой страны, кроме России (её уже
-     *  обслуживает ветка JAMMED выше) — сам LTE- и EU-автовыбор геометки не имеют и в эту
-     *  выборку не попадают. */
+    /** Проверяем профиль, который реально будем использовать при переходе на мобильную сеть. */
     private suspend fun maybeSwitchToLte() {
         val nodes = subscriptionRepository.nodes.value
         val lteNode = nodes.firstOrNull { it.name.contains("LTE", ignoreCase = true) } ?: return
-        val euNode = nodes.firstOrNull { it.id != lteNode.id && it.geo == null && it.name.contains("EU") }
-        val europeanNodes = nodes.filter { it.id != lteNode.id && it.geo != null && it.geo?.country != "Russia" }
-        if (europeanNodes.isEmpty() || euNode == null) return
-
-        pingRepository.pingAllInternal()
-        val europeReachable = europeanNodes.any { (pingRepository.pings.value[it.id] ?: -1) >= 0 }
+        val euNode = nodes.firstOrNull { it.id != lteNode.id && it.geo == null && it.name.contains("EU") } ?: return
+        val selectedId = subscriptionRepository.selectedId.value
+        val europeReachable = pingRepository.isReachable(euNode)
+        currentCoroutineContext().ensureActive()
+        if (networkMonitor.state.value != NetState.CELLULAR || !GodjiVpnService.isRunning.value ||
+            subscriptionRepository.selectedId.value != selectedId
+        ) return
         val target = if (europeReachable) euNode else lteNode
         if (subscriptionRepository.selectedNode()?.id == target.id) return
 

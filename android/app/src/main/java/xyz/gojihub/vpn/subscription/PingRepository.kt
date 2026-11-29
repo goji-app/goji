@@ -90,6 +90,9 @@ class PingRepository @Inject constructor(
         scope.launch { pingAllInternal() }
     }
 
+    suspend fun isReachable(node: VlessNode): Boolean =
+        measureViaProxy(node, PingMethod.PROXY_GET, settingsRepository.pingTestUrlNow()) >= 0
+
     // Момент последней полной проверки всех узлов — для автоматических проверок (открытие
     // приложения, заход на "Серверы"): каждая полная проверка поднимает временные экземпляры
     // Xray на все узлы (а при включённом VPN — ещё и процесс ":ping"), и раньше одно только

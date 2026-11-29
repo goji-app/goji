@@ -30,14 +30,13 @@ object MobileWhitelistDownloader {
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    /** [maxAgeMs] — не качать, если последняя успешная проверка была не раньше этого срока
-     *  (при старте приложения — раз в неделю; периодический воркер передаёт 0).
-     *  0 — проверить в любом случае (условный запрос: без изменений сервер ответит 304). */
-    fun refresh(context: Context, maxAgeMs: Long = 0L): Boolean {
+    @Synchronized
+    fun refresh(context: Context): Boolean {
         val dir = File(context.filesDir, "geoassets").apply { mkdirs() }
         return listOf(DOMAINS_URL to "mobile_whitelist_domains.txt", CIDR_URL to "mobile_whitelist_cidr.txt").map { (url, name) ->
             val dest = File(dir, name)
-            GeoFileDownload.isFresh(dest, maxAgeMs) || GeoFileDownload.download(client, DownloadMirrors.urls("geo/$name") + url, dest, MIN_VALID_SIZE)
+            GeoFileDownload.isFresh(dest, TimeUnit.DAYS.toMillis(7)) ||
+                GeoFileDownload.download(client, DownloadMirrors.urls("geo/$name") + url, dest, MIN_VALID_SIZE)
         }.all { it }
     }
 }

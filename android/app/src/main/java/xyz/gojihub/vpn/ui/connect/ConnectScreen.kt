@@ -111,6 +111,10 @@ private fun titleSnow(bg: Color): Color = if (bg.luminance() > 0.5f) Color(0xFF6
 
 @Composable
 fun ConnectScreen(viewModel: ConnectViewModel = hiltViewModel(), onOpenPlans: () -> Unit = {}, onOpenServers: () -> Unit = {}, onOpenJournal: () -> Unit = {}) {
+    DisposableEffect(viewModel) {
+        viewModel.setDiagnosticsVisible(true)
+        onDispose { viewModel.setDiagnosticsVisible(false) }
+    }
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
 

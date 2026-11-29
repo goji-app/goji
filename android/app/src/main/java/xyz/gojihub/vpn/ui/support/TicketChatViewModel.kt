@@ -8,11 +8,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -25,6 +27,7 @@ import xyz.gojihub.vpn.network.RemnawaveApi
 import xyz.gojihub.vpn.network.models.SendSupportMessageRequest
 import xyz.gojihub.vpn.network.models.SupportMessageDto
 import xyz.gojihub.vpn.util.AppLogger
+import xyz.gojihub.vpn.util.AppVisibility
 import xyz.gojihub.vpn.util.LogCategory
 import xyz.gojihub.vpn.util.formatDateTime
 import java.io.File
@@ -103,9 +106,12 @@ class TicketChatViewModel @Inject constructor(
         loadMessages(showLoading = true)
         pollJob?.cancel()
         pollJob = viewModelScope.launch {
-            while (isActive) {
-                delay(POLL_INTERVAL_MS)
-                loadMessages(showLoading = false)
+            AppVisibility.visible.collectLatest { visible ->
+                if (!visible) return@collectLatest
+                while (isActive) {
+                    delay(POLL_INTERVAL_MS)
+                    fetchMessages(showLoading = false)
+                }
             }
         }
     }
@@ -127,19 +133,22 @@ class TicketChatViewModel @Inject constructor(
     }
 
     private fun loadMessages(showLoading: Boolean) {
+        viewModelScope.launch { fetchMessages(showLoading) }
+    }
+
+    private suspend fun fetchMessages(showLoading: Boolean) {
         if (showLoading) _state.value = _state.value.copy(loading = true, loadError = false)
-        viewModelScope.launch {
-            runCatching { api.getSupportMessages(ticketId) }
-                .onSuccess { messages ->
-                    _state.value = _state.value.copy(
-                        messages = messages.orEmpty().map { it.toUi() },
-                        loading = false,
-                        loadError = false
-                    )
-                }
-                .onFailure {
-                    if (showLoading) _state.value = _state.value.copy(loading = false, loadError = _state.value.messages.isEmpty())
-                }
+        try {
+            val messages = api.getSupportMessages(ticketId)
+            _state.value = _state.value.copy(
+                messages = messages.orEmpty().map { it.toUi() },
+                loading = false,
+                loadError = false
+            )
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            if (showLoading) _state.value = _state.value.copy(loading = false, loadError = _state.value.messages.isEmpty())
         }
     }
 

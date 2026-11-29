@@ -32,14 +32,13 @@ object GeoDataDownloader {
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    /** [maxAgeMs] — не качать, если последняя успешная проверка была не раньше этого срока
-     *  (при старте приложения — раз в сутки; периодический воркер передаёт 0).
-     *  0 — проверить в любом случае (условный запрос: без изменений сервер ответит 304). */
-    fun refresh(context: Context, maxAgeMs: Long = 0L): Boolean {
+    // Старт приложения и WorkManager используют одну отметку свежести и один временный файл.
+    @Synchronized
+    fun refresh(context: Context): Boolean {
         val dir = File(context.filesDir, "geoassets").apply { mkdirs() }
         return listOf(GEOIP_URL to "geoip.dat", GEOSITE_URL to "geosite.dat").map { (url, name) ->
             val dest = File(dir, name)
-            GeoFileDownload.isFresh(dest, maxAgeMs) ||
+            GeoFileDownload.isFresh(dest, TimeUnit.HOURS.toMillis(24)) ||
                 GeoFileDownload.download(client, DownloadMirrors.urls("geo/$name") + url, dest, MIN_VALID_SIZE) {
                     GeoDataParser.isValidDat(it)
                 }
