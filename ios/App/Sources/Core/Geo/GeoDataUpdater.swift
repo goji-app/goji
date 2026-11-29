@@ -6,6 +6,7 @@ import Foundation
 /// сайта загрузки (обновляется каждые 6 часов, открывается в РФ без VPN), при их недоступности —
 /// с GitHub. Файлы кладутся в App Group —
 /// расширение туннеля берёт их оттуда в первую очередь, встроенные — запасной вариант.
+@MainActor
 enum GeoDataUpdater {
     private struct Source {
         let url: String
@@ -19,7 +20,7 @@ enum GeoDataUpdater {
     }
 
     /// Зеркала сайта загрузки (исходники — «10. Сайт загрузки»). Новое зеркало = новая строка.
-    static let mirrorSites = ["https://\(AppConstants.downloadHost)"]
+    nonisolated static let mirrorSites = ["https://\(AppConstants.downloadHost)"]
 
     private static let sources = [
         Source(url: "https://raw.githubusercontent.com/runetfreedom/russia-v2ray-rules-dat/release/geosite.dat", file: "geosite.dat", minSize: 50_000),
@@ -30,6 +31,7 @@ enum GeoDataUpdater {
 
     private static let lastUpdateKey = "geo.lastUpdate"
     private static let interval: TimeInterval = 7 * 86400
+    private static var isRefreshing = false
 
     static var lastUpdate: Date? {
         let t = UserDefaults.standard.double(forKey: lastUpdateKey)
@@ -40,39 +42,40 @@ enum GeoDataUpdater {
     static func refreshIfNeeded() async {
         let geoipMissing = !FileManager.default.fileExists(atPath: SharedStorage.geoDir.appendingPathComponent("geoip.dat").path)
         if !geoipMissing, let last = lastUpdate, Date().timeIntervalSince(last) < interval { return }
+        guard !isRefreshing, !Task.isCancelled else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
         await refresh()
     }
 
-    @discardableResult
-    static func refresh() async -> Bool {
-        // Загрузка ~40 МБ и подмена файлов — вне главного потока (вызывается из
-        // didBecomeActive и фоновой задачи, обе стартуют на MainActor).
-        await Task.detached(priority: .utility) { () -> Bool in
-            let config = URLSessionConfiguration.ephemeral
-            config.timeoutIntervalForRequest = 30
-            config.timeoutIntervalForResource = 180
-            // Не качать в лимитном режиме (Low Data Mode): при недоступности обновление
-            // отложится до следующего didBecomeActive — lastUpdate пишется только при успехе.
-            config.waitsForConnectivity = true
-            config.allowsConstrainedNetworkAccess = false
-            let session = URLSession(configuration: config)
-            var allOk = true
-            for source in sources {
-                var updated = false
-                for url in source.urls where !updated {
-                    updated = await download(url, to: source, session: session)
-                }
-                if !updated { allOk = false }
+    private static func refresh() async {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 180
+        config.waitsForConnectivity = true
+        config.allowsConstrainedNetworkAccess = false
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+        var allOk = true
+        for source in sources {
+            var updated = false
+            for url in source.urls where !updated {
+                guard !Task.isCancelled else { return }
+                updated = await download(url, to: source, session: session)
             }
-            if allOk { UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastUpdateKey) }
-            return allOk
-        }.value
+            if !updated { allOk = false }
+        }
+        if allOk, !Task.isCancelled {
+            UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastUpdateKey)
+        }
     }
 
     /// Одна попытка закачки; битый или слишком маленький ответ не затирает рабочий файл.
     private static func download(_ url: URL, to source: Source, session: URLSession) async -> Bool {
         do {
             let (tmp, response) = try await session.download(from: url)
+            defer { try? FileManager.default.removeItem(at: tmp) }
+            try Task.checkCancellation()
             let size = (try? FileManager.default.attributesOfItem(atPath: tmp.path)[.size] as? NSNumber)?.intValue ?? 0
             guard (response as? HTTPURLResponse)?.statusCode == 200, size >= source.minSize else {
                 AppLog.w(.core, "геоданные: \(source.file) с \(url.host ?? "?") отброшен (размер \(size))")
@@ -89,6 +92,7 @@ enum GeoDataUpdater {
             AppLog.i(.core, "геоданные: \(source.file) обновлён с \(url.host ?? "?") (\(size) байт)")
             return true
         } catch {
+            if Task.isCancelled { return false }
             AppLog.w(.core, "геоданные: \(source.file) с \(url.host ?? "?") — \(error.localizedDescription)")
             return false
         }

@@ -49,6 +49,7 @@ public sealed partial class TicketChatViewModel : ObservableObject
     // — параллельные LoadMessagesAsync чистили/заполняли Messages одновременно. Занят — такт пропускаем.
     private readonly SemaphoreSlim _pollLock = new(1, 1);
     private long _ticketId;
+    private CancellationTokenSource? _chat;
 
     [ObservableProperty] private string title = "Поддержка";
     [ObservableProperty] private bool isClosed;
@@ -99,6 +100,7 @@ public sealed partial class TicketChatViewModel : ObservableObject
     public async Task StartAsync(long ticketId)
     {
         Stop();
+        var token = (_chat = new CancellationTokenSource()).Token;
         _ticketId = ticketId;
         Messages.Clear();
         Attachments.Clear();
@@ -122,24 +124,35 @@ public sealed partial class TicketChatViewModel : ObservableObject
 
         try
         {
-            var ticket = await _api.GetSupportTicketAsync(ticketId);
+            var ticket = await _api.GetSupportTicketAsync(ticketId, token);
+            if (token.IsCancellationRequested) return;
             Title = !string.IsNullOrWhiteSpace(ticket.Subject) ? ticket.Subject! : Loc.T("Поддержка");
             IsClosed = ticket.Status == "closed";
         }
         catch { /* заголовок — второстепенная деталь, сами сообщения важнее */ }
 
+        if (token.IsCancellationRequested) return;
         await LoadMessagesAsync(showLoading: true);
-        _pollTimer.Start();
+        if (!token.IsCancellationRequested) _pollTimer.Start();
     }
 
-    public void Stop() => _pollTimer.Stop();
+    public void Stop()
+    {
+        _pollTimer.Stop();
+        _chat?.Cancel();
+        _chat?.Dispose();
+        _chat = null;
+    }
 
     private async Task LoadMessagesAsync(bool showLoading)
     {
+        if (_chat is not { } chat) return;
+        var token = chat.Token;
         if (showLoading) { Loading = true; LoadError = false; }
         try
         {
-            var messages = await _api.GetSupportMessagesAsync(_ticketId);
+            var messages = await _api.GetSupportMessagesAsync(_ticketId, token);
+            if (token.IsCancellationRequested) return;
             Messages.Clear();
             foreach (var m in messages) Messages.Add(ToItem(m));
         }
@@ -148,9 +161,9 @@ public sealed partial class TicketChatViewModel : ObservableObject
             // Фоновый поллинг (showLoading=false) — ошибки молча игнорируются, ни баннера, ни
             // индикатора. Первую явную загрузку помечаем ошибкой, только если сообщений ещё
             // нет вовсе — транзиентный сбой не должен затирать уже показанный контент.
-            if (showLoading && Messages.Count == 0) LoadError = true;
+            if (!token.IsCancellationRequested && showLoading && Messages.Count == 0) LoadError = true;
         }
-        finally { if (showLoading) Loading = false; }
+        finally { if (!token.IsCancellationRequested && showLoading) Loading = false; }
     }
 
     [RelayCommand]

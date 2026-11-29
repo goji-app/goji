@@ -9,6 +9,8 @@ struct ConnectView: View {
     @EnvironmentObject private var store: SubscriptionStore
     @EnvironmentObject private var pings: PingService
     @EnvironmentObject private var network: NetworkMonitor
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var isVisible = false
     @StateObject private var quality = QualityProbe()
     @ObservedObject private var journal = NetworkJournal.shared
 
@@ -106,9 +108,22 @@ struct ConnectView: View {
         .background(fill.ignoresSafeArea())
         .animation(.easeInOut(duration: 0.5), value: state)
         .toolbar(.hidden, for: .navigationBar)
-        .onAppear { quality.setActive(vpn.phase == .connected) }
-        .onDisappear { quality.setActive(false) }
-        .onChange(of: vpn.phase) { phase in quality.setActive(phase == .connected) }
+        .onAppear {
+            isVisible = true
+            updateMonitoring()
+        }
+        .onDisappear {
+            isVisible = false
+            updateMonitoring()
+        }
+        .onChange(of: vpn.phase) { _ in updateMonitoring() }
+        .onChange(of: scenePhase) { _ in updateMonitoring() }
+    }
+
+    private func updateMonitoring() {
+        let active = isVisible && scenePhase == .active
+        vpn.setStatsVisible(active)
+        quality.setActive(active && vpn.phase == .connected)
     }
 
     // MARK: - Состояние главной (макет 9a)
@@ -704,6 +719,7 @@ final class QualityProbe: ObservableObject {
         var warmedUp = false
         while !Task.isCancelled {
             let ms = await probeOnce()
+            guard !Task.isCancelled else { return }
             if !warmedUp && ms >= 0 {
                 warmedUp = true
                 continue

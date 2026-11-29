@@ -29,7 +29,7 @@ enum BackgroundTasks {
         let work = Task { @MainActor in
             await SubscriptionStore.shared.refresh()
             await GeoDataUpdater.refreshIfNeeded()
-            task.setTaskCompleted(success: true)
+            task.setTaskCompleted(success: !Task.isCancelled)
         }
         task.expirationHandler = { work.cancel() }
     }

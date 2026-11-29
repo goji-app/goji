@@ -48,6 +48,7 @@ public sealed class WinterOverlay : Control
     private double _sceneWidth;
     private double _t;
     private DispatcherTimer? _timer;
+    private Window? _window;
     private DateTimeOffset _last;
 
     private const double Tau = Math.PI * 2;
@@ -55,8 +56,30 @@ public sealed class WinterOverlay : Control
     public WinterOverlay()
     {
         IsHitTestVisible = false;
-        AttachedToVisualTree += (_, _) => { DecorChanged += Sync; Sync(); };
-        DetachedFromVisualTree += (_, _) => { DecorChanged -= Sync; _timer?.Stop(); _timer = null; };
+        AttachedToVisualTree += (_, _) =>
+        {
+            DecorChanged += Sync;
+            _window = TopLevel.GetTopLevel(this) as Window;
+            if (_window is { } window)
+            {
+                window.Activated += OnWindowActivityChanged;
+                window.Deactivated += OnWindowActivityChanged;
+                window.PropertyChanged += OnWindowPropertyChanged;
+            }
+            Sync();
+        };
+        DetachedFromVisualTree += (_, _) =>
+        {
+            DecorChanged -= Sync;
+            if (_window is { } window)
+            {
+                window.Activated -= OnWindowActivityChanged;
+                window.Deactivated -= OnWindowActivityChanged;
+                window.PropertyChanged -= OnWindowPropertyChanged;
+            }
+            _window = null;
+            Sync();
+        };
     }
 
     /// Сезон: 1 декабря — 31 января.
@@ -82,9 +105,17 @@ public sealed class WinterOverlay : Control
     /// Рисовать ли оформление сейчас (сезон и не выключено в настройках).
     public static bool IsActive() => Enabled && InSeason();
 
+    private void OnWindowActivityChanged(object? sender, EventArgs e) => Sync();
+
+    private void OnWindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == Window.WindowStateProperty || e.Property == Visual.IsVisibleProperty) Sync();
+    }
+
     private void Sync()
     {
-        if (IsActive()) Start();
+        if (IsActive() && _window is { IsVisible: true, IsActive: true } window &&
+            window.WindowState != WindowState.Minimized) Start();
         else { _timer?.Stop(); _timer = null; }
         InvalidateVisual();
     }
@@ -92,7 +123,7 @@ public sealed class WinterOverlay : Control
     private void Start()
     {
         if (_timer != null) return;
-        BuildScene();
+        if (_flakes.Count == 0) BuildScene();
         _last = DateTimeOffset.Now;
         _timer = new DispatcherTimer(TimeSpan.FromMilliseconds(33), DispatcherPriority.Background, (_, _) => Tick());
         _timer.Start();
