@@ -70,7 +70,7 @@ public sealed partial class SettingsViewModel : ObservableObject
 
     /// <summary>Версия встроенного xray.exe (Assets/xray) — строка "Версия XRAY" в
     /// "О программе", как BUNDLED_XRAY_VERSION в Android.</summary>
-    public const string BundledXrayVersion = "26.3.27";
+    public const string BundledXrayVersion = "26.11.9";
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(UpdateIdleText))]

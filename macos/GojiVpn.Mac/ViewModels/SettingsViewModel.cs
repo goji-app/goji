@@ -68,7 +68,7 @@ public sealed partial class SettingsViewModel : ObservableObject
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GodjiVpn", "logs");
 
     /// <summary>Версия встроенного ядра xray — строка "Версия XRAY" в "О программе", как
-    /// BUNDLED_XRAY_VERSION в Android. Ядра два: актуальное 26.10.21 (macOS 13+) и legacy
+    /// BUNDLED_XRAY_VERSION в Android. Ядра два: актуальное 26.11.9 (macOS 13+) и legacy
     /// 26.3.27 для 10.15–12 — показываем версию фактически выбранного (см. VpnEngine.XrayExe).</summary>
     public string XrayVersion => VpnEngine.BundledXrayVersion;
 

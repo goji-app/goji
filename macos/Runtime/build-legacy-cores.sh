@@ -21,7 +21,7 @@ cd "$(dirname "$0")"
 GO_VERSION=1.26.8
 GO_SHA256=a012b25b571bd0138a03dcd25375ceba866fe5ca822f426d2c66a4de56fd3f4b
 XRAY_TAG=v26.3.27
-SINGBOX_TAG=v1.14.3
+SINGBOX_TAG=v1.14.6
 SINGBOX_TAGS=with_gvisor,with_quic,with_dhcp,with_wireguard,with_utls,with_acme,with_clash_api,with_tailscale,with_ccm,with_ocm,with_cloudflared,with_openvpn,with_openconnect,badlinkname,tfogo_checklinkname0
 SINGBOX_LDFLAGS="-X runtime.godebugDefault=multipathtcp=0,tlssha1=1 -checklinkname=0"
 PATCHES=(

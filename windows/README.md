@@ -33,7 +33,7 @@
 
 - Приложение запускается **с правами администратора** (`requireAdministrator`), без них нельзя поднять TUN-адаптер.
 - `xray.exe` слушает SOCKS на `127.0.0.1:10808`; `sing-box.exe` поднимает Wintun и отправляет в этот SOCKS весь трафик.
-- Ядро лежит в `GodjiVpn/Runtime`: `xray.exe` (26.10.21), `sing-box.exe` (1.14.3), `wintun.dll`, геоданные. Сами бинарники в git не хранятся; их SHA-256 — в `Runtime/SHA256SUMS`.
+- Ядро лежит в `GodjiVpn/Runtime`: `xray.exe` (26.11.9), `sing-box.exe` (1.14.6), `wintun.dll`, геоданные. Сами бинарники в git не хранятся; их SHA-256 — в `Runtime/SHA256SUMS`.
 - Данные приложения: `%LOCALAPPDATA%\GodjiVpn` (настройки, токены под DPAPI, журналы, кэш кабинета).
 - Новости и описание обновлений выводятся `Controls/RichTextView` (обычные TextBlock): `RichTextBox` не использовать — его движок разметки на Windows 10 при некоторых эмодзи завершает процесс через `FailFast`.
 

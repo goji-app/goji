@@ -7,8 +7,8 @@
 # build-legacy-cores.sh: Go 1.27 и официальные сборки на старых macOS не работают.
 set -eu
 cd "$(dirname "$0")"
-XRAY=v26.10.21
-SINGBOX=1.14.3
+XRAY=v26.11.9
+SINGBOX=1.14.6
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
