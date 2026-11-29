@@ -4,8 +4,8 @@
 # (версия + хэш из https://api.github.com/repos/XTLS/libXray/releases/tags/<версия>, поле digest).
 set -euo pipefail
 
-LIBXRAY_VERSION="v26.10.21"
-LIBXRAY_SHA256="f318d216bb3b16b18d7b04c54789d1feaa6b7571433ed5582c1fe776e3776ef1"
+LIBXRAY_VERSION="v26.11.9"
+LIBXRAY_SHA256="7c58346709f1856782a48d8f9926fb815c8ad1bbaf9e5d9dec4ee0cd1f41ed6f"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEST="${ROOT}/Frameworks"
