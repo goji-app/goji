@@ -24,6 +24,9 @@ final class VPNController: ObservableObject {
     private var manager: NETunnelProviderManager?
     private var statusObserver: NSObjectProtocol?
     private var statsTimer: Timer?
+    private var statsVisible = false
+    private var statsGeneration = 0
+    private var statsPollInProgress = false
     private var lastCounters: (up: Int64, down: Int64, at: Date)?
     private var countryTask: Task<Void, Never>?
     private let historySize = 30
@@ -97,7 +100,7 @@ final class VPNController: ObservableObject {
         switch phase {
         case .connected:
             lastError = nil
-            startStatsPolling()
+            if statsVisible { startStatsPolling() }
             checkActualCountry()
             // Вибрация — только на переход из «подключается», не при открытии приложения
             // с уже поднятым туннелем.
@@ -310,9 +313,15 @@ final class VPNController: ObservableObject {
 
     // MARK: - Скорость
 
+    func setStatsVisible(_ visible: Bool) {
+        guard !DemoMode.isEnabled, statsVisible != visible else { return }
+        statsVisible = visible
+        if visible && phase == .connected { startStatsPolling() }
+        else { stopStatsPolling() }
+    }
+
     private func startStatsPolling() {
         stopStatsPolling()
-        lastCounters = nil
         statsTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in await self?.pollStats() }
         }
@@ -321,6 +330,9 @@ final class VPNController: ObservableObject {
     private func stopStatsPolling() {
         statsTimer?.invalidate()
         statsTimer = nil
+        statsGeneration += 1
+        statsPollInProgress = false
+        lastCounters = nil
         downBytesPerSec = 0
         upBytesPerSec = 0
         downHistory = []
@@ -328,8 +340,15 @@ final class VPNController: ObservableObject {
     }
 
     private func pollStats() async {
-        guard phase == .connected, UIApplication.shared.applicationState == .active,
-              let stats = await send(["type": TunnelMessage.stats.rawValue]),
+        guard statsVisible, phase == .connected, UIApplication.shared.applicationState == .active,
+              !statsPollInProgress else { return }
+        let generation = statsGeneration
+        statsPollInProgress = true
+        defer {
+            if generation == statsGeneration { statsPollInProgress = false }
+        }
+        guard let stats = await send(["type": TunnelMessage.stats.rawValue]),
+              generation == statsGeneration, phase == .connected,
               let up = (stats["up"] as? NSNumber)?.int64Value,
               let down = (stats["down"] as? NSNumber)?.int64Value else { return }
         let now = Date()

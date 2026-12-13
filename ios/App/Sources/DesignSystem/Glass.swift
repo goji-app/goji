@@ -1,11 +1,68 @@
 import SwiftUI
 
-/// Общий фон всех экранов — «Goji Expressive» (Material 3 Expressive, порт Android
-/// GlassBackdrop.kt 163f5ab): сплошной surface. Цветные пятна v5 убраны. Имя прежнее, чтобы не
-/// трогать экраны.
 struct GlassBackdrop: View {
+    @AppStorage("flow.scene") private var scene = 3
     var body: some View {
-        GojiColor.surface.ignoresSafeArea()
+        let color = FlowDesign.scenes.indices.contains(scene) ? FlowDesign.scenes[scene] : GojiColor.primary
+        ZStack {
+            GojiColor.surface
+            LinearGradient(colors: [color.opacity(0.23), .clear, color.opacity(0.08)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+            Canvas { ctx, size in
+                for (idx, a) in FlowDesign.waves.enumerated() {
+                    func point(_ n: Int) -> CGPoint {
+                        CGPoint(x: a[n]*size.width/1050, y: a[n+1]*size.height/660)
+                    }
+                    var path = Path()
+                    path.move(to: point(0))
+                    path.addCurve(to: point(6), control1: point(2), control2: point(4))
+                    path.addLine(to: CGPoint(x: size.width, y: size.height))
+                    path.addLine(to: CGPoint(x: 0, y: size.height))
+                    path.closeSubpath()
+                    ctx.fill(path, with: .color(color.opacity(FlowDesign.alpha[idx])))
+                }
+            }.allowsHitTesting(false)
+        }.ignoresSafeArea()
+    }
+}
+
+struct FlowControls: View {
+    let paletteId: String
+    @AppStorage("flow.transparency") private var transparency = 40.0
+    @AppStorage("flow.surface") private var surface = 0
+    @AppStorage("flow.corners") private var corners = 1
+    @AppStorage("flow.shape") private var shape = 0
+    @AppStorage("flow.reduced") private var reduced = false
+    @AppStorage("flow.scene") private var scene = 3
+    @AppStorage("flow.accent") private var accent = 3
+
+    private func pick(_ ru: String, _ en: String, _ value: Binding<Int>) -> some View {
+        let options = (AppLanguage.isRussian ? ru : en).components(separatedBy: "|")
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(options[0]).font(GojiFont.caption()).foregroundStyle(GojiColor.textSecondary)
+            Picker(options[0], selection: value) {
+                ForEach(1..<options.count, id: \.self) { i in Text(options[i]).tag(i - 1) }
+            }.pickerStyle(.segmented).controlSize(.small)
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 16) {
+            pick("Поверхность|Стекло|Матовое|Керамика","Surface|Glass|Frosted|Ceramic",$surface)
+            VStack(alignment: .leading) {
+                Text((AppLanguage.isRussian ? "Прозрачность панелей" : "Panel transparency") + " · " + String(Int(transparency)) + "%").font(.caption)
+                Slider(value: $transparency, in: 0...85, step: 5)
+            }
+            pick("Округление|Строгое|Мягкое|Овальное","Corners|Sharp|Soft|Oval",$corners)
+            pick("Кнопка питания|Круг|Сквиркл|Капсула","Power button|Circle|Squircle|Pill",$shape)
+            pick("Фон|Лагуна|Ирис|Закат|Палитра","Scene|Lagoon|Iris|Sunset|Palette",$scene)
+            pick("Акцент|Мята|Ирис|Персик|Палитра","Accent|Mint|Iris|Peach|Palette",$accent)
+            Toggle(AppLanguage.isRussian ? "Меньше эффектов" : "Reduce effects", isOn: $reduced)
+        }.padding(.vertical, 8)
+            .onChange(of: paletteId) { _ in
+                scene = 3
+                accent = 3
+            }
     }
 }
 
@@ -24,21 +81,34 @@ struct GlassCard<Content: View>: View {
     }
 }
 
-/// Поверхность «Goji Expressive»: плотная тональная заливка (surfaceContainer, strong — High),
-/// у выбранного — акцентная обводка 2pt. Без материала, кромок, бликов и теней.
 struct GlassSurface: View {
     var radius: CGFloat = GojiMetrics.cardRadius
     var highlighted = false
     var strong = false
-
+    @AppStorage("flow.transparency") private var transparency = 40.0
+    @AppStorage("flow.surface") private var surface = 0
+    @AppStorage("flow.corners") private var corners = 1
+    @AppStorage("flow.reduced") private var reduced = false
+    @AppStorage("flow.accent") private var accent = 3
+    @Environment(\.accessibilityReduceTransparency) private var opaque
     var body: some View {
-        // Макет 9a: углы везде 2 pt — прежние радиусы 16–28 схлопнуты, сигнатура сохранена ради вызовов по всему приложению.
-        let shape = RoundedRectangle(cornerRadius: min(radius, GojiMetrics.cardRadius), style: .continuous)
-        shape
-            .fill(strong ? GojiColor.glassStrong : GojiColor.glass)
-            .overlay {
-                if highlighted { shape.strokeBorder(GojiColor.primary, lineWidth: 2) }
+        let edge: CGFloat = FlowDesign.corners[min(max(corners, 0), 2)]
+        let shape = RoundedRectangle(cornerRadius: edge, style: .continuous)
+        let tint = accent == 3 ? GojiColor.primary : accent == 1 ? Color.indigo : accent == 2 ? Color.orange : Color.mint
+        ZStack {
+            ZStack {
+            if opaque || reduced || surface == 2 {
+                shape.fill(strong ? GojiColor.glassStrong : GojiColor.glass)
+            } else if surface == 1 || strong {
+                shape.fill(.regularMaterial)
+            } else {
+                shape.fill(.ultraThinMaterial)
+                shape.fill(LinearGradient(colors: [.white.opacity(0.15), .clear, tint.opacity(0.07)],
+                                          startPoint: .topLeading, endPoint: .bottomTrailing))
             }
+            }.opacity(opaque ? 1 : 1 - min(85, max(0, transparency))/100)
+            shape.strokeBorder(highlighted ? tint : GojiColor.textPrimary.opacity(0.13), lineWidth: highlighted ? 2 : 1)
+        }
     }
 }
 
@@ -160,6 +230,7 @@ struct RowLabel: View {
 struct PillSegmented<T: Hashable>: View {
     let options: [T]
     @Binding var selection: T
+    var compact = false
     let label: (T) -> String
     @Environment(\.colorScheme) private var scheme
 
@@ -173,13 +244,15 @@ struct PillSegmented<T: Hashable>: View {
                 } label: {
                     Text(label(option).uppercased())
                         .font(GojiFont.mono(11))
-                        .foregroundStyle(selected ? GojiColor.surface : GojiColor.textSecondary)
+                        .foregroundStyle(selected ? (compact ? GojiColor.onPrimary : GojiColor.surface) : GojiColor.textSecondary)
                         .padding(.horizontal, 10)
-                        .frame(minHeight: 36)
-                        .background(Rectangle().fill(selected ? GojiColor.textPrimary : Color.clear))
+                        .frame(minHeight: compact ? 30 : 36)
+                        .background(Rectangle().fill(selected ? (compact ? GojiColor.primary : GojiColor.textPrimary) : Color.clear))
                         .overlay {
                             if !selected { Rectangle().strokeBorder(GojiColor.outlineVariant, lineWidth: 1) }
                         }
+                        .frame(minHeight: compact ? 44 : 36)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? .isSelected : [])

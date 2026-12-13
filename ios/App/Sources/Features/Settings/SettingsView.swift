@@ -5,6 +5,7 @@ struct SettingsView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var vpn: VPNController
     @Environment(\.openURL) private var openURL
+    @AppStorage("goji.winter") private var winter = true
     @State private var confirmLogout = false
 
     var body: some View {
@@ -61,12 +62,17 @@ struct SettingsView: View {
                     Text(L("settings.theme"))
                         .font(GojiFont.caption())
                         .foregroundStyle(GojiColor.textSecondary)
-                    PillSegmented(options: ThemeMode.allCases, selection: $settings.themeMode) { $0.title }
-                    Text(AppLanguage.isRussian ? "Палитра" : "Palette")
-                        .font(GojiFont.caption())
-                        .foregroundStyle(GojiColor.textSecondary)
-                        .padding(.top, 6)
-                    PaletteGrid(selected: $settings.paletteId)
+                    PillSegmented(options: ThemeMode.allCases, selection: $settings.themeMode, compact: true) { $0.title }
+                    DisclosureGroup {
+                        PaletteGrid(selected: $settings.paletteId)
+                    } label: {
+                        HStack {
+                            Text(AppLanguage.isRussian ? "Палитра" : "Palette")
+                            Spacer()
+                            Text(Palettes.byId(settings.paletteId).name)
+                                .foregroundStyle(GojiColor.textSecondary)
+                        }.frame(minHeight: 44)
+                    }
                 }
                 divider
                 Button {
@@ -75,6 +81,12 @@ struct SettingsView: View {
                     RowLabel(icon: "globe", title: L("settings.language"), subtitle: L("settings.language.desc"), value: Locale.current.localizedString(forLanguageCode: AppLanguage.code)?.capitalized)
                 }
                 .buttonStyle(.plain)
+                divider
+                FlowControls(paletteId: settings.paletteId)
+                divider
+                Toggle(isOn: $winter) {
+                    RowLabel(icon: "snowflake", title: L("settings.winter"), showsChevron: false)
+                }
                 divider
                 Toggle(isOn: $settings.haptics) {
                     RowLabel(icon: "hand.tap", title: L("settings.haptics"), showsChevron: false)
@@ -187,8 +199,13 @@ struct PaletteGrid: View {
                             Rectangle().fill(Color(UIColor(argb: tones.tertiary)))
                         }
                         .frame(height: 38)
-                        .padding(3)
-                        .overlay(Rectangle().stroke(palette.id == selected ? GojiColor.textPrimary : GojiColor.outlineVariant, lineWidth: palette.id == selected ? 2 : 1))
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.id == selected ? GojiColor.primary : GojiColor.outlineVariant, lineWidth: palette.id == selected ? 2 : 1))
+                        .overlay(alignment: .topTrailing) {
+                            if palette.id == selected {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.white,Color.black).padding(4)
+                            }
+                        }
                         Text(palette.name)
                             .font(GojiFont.manrope(11, .regular, relativeTo: .caption))
                             .foregroundStyle(GojiColor.textSecondary)

@@ -26,9 +26,11 @@ struct ToneSet {
 }
 
 enum Palettes {
-    static let defaultId = "sage"
+    static let defaultId = "orbit"
 
     static let all: [GojiPalette] = [
+        GojiPalette(id: defaultId, ru: "Orbit", en: "Orbit", hue: 263, sat: 0.53, accentHue: 27, neutralSat: 0.22, lightL: 0.35),
+        GojiPalette(id: "aurora-goji", ru: "Северное сияние", en: "Northern lights", hue: 224, sat: 0.30, accentHue: 26, neutralSat: 0.20),
         GojiPalette(id: "sage", ru: "Шалфей", en: "Sage", hue: 150, sat: 0.17, accentHue: 38, neutralSat: 0.06),
         GojiPalette(id: "teal", ru: "Бирюза", en: "Teal", hue: 175, sat: 0.90, accentHue: 16, neutralSat: 0.10, lightL: 0.21),
         GojiPalette(id: "ocean", ru: "Океан", en: "Ocean", hue: 205, sat: 0.75, accentHue: 30, neutralSat: 0.10, lightL: 0.30),
@@ -59,6 +61,8 @@ enum Palettes {
     private(set) static var dark: ToneSet = tones(byId(defaultId), dark: true)
 
     static func tones(_ p: GojiPalette, dark: Bool) -> ToneSet {
+        if p.id == defaultId { return dark ? orbitDark : orbitLight }
+        if p.id == "aurora-goji" { return dark ? auroraDark : auroraLight }
         if p.id == "sage" { return dark ? sageDark : sageLight }
         let n = p.neutralSat, h = p.hue, s = p.sat
         func c(_ hue: Double, _ sat: Double, _ l: Double) -> UInt32 { argb(hue, sat, l) }
@@ -93,6 +97,34 @@ enum Palettes {
         primary: 0xFFD9E1DC, onPrimary: 0xFF1C2120, primaryC: 0xFF2F4038, onPrimaryC: 0xFFEAF3EE,
         secondaryC: 0xFF2F4038, onSecondaryC: 0xFFEAF3EE,
         tertiary: 0xFFE8E2CC, tertiaryDeep: 0xFFF4F0E2, tertiaryC: 0xFF3A372B, onTertiaryC: 0xFFF4F0E2)
+
+    private static let orbitLight = ToneSet(
+        surface: 0xFFF4F0FA, cLow: 0xFFEEE9F7, c: 0xFFFDFAFF, cHigh: 0xFFEEE8F8,
+        cHighest: 0xFFE5DCF4, onSurface: 0xFF211B36, onSurfaceVariant: 0xFF5E5575, outline: 0xFF6E6188,
+        outlineVariant: 0xFFC8BDDB, primary: 0xFF0E7065, onPrimary: 0xFFFFFFFF, primaryC: 0xFFCDECE6,
+        onPrimaryC: 0xFF103932, secondaryC: 0xFFE5DCF4, onSecondaryC: 0xFF352752, tertiary: 0xFF7C470A,
+        tertiaryDeep: 0xFF663806, tertiaryC: 0xFFFFE6C8, onTertiaryC: 0xFF462604)
+
+    private static let orbitDark = ToneSet(
+        surface: 0xFF111021, cLow: 0xFF171429, c: 0xFF1B1832, cHigh: 0xFF231D40,
+        cHighest: 0xFF302450, onSurface: 0xFFF4F0FF, onSurfaceVariant: 0xFFB9B1CE, outline: 0xFFA198BA,
+        outlineVariant: 0xFF3A3456, primary: 0xFF8EE8DF, onPrimary: 0xFF102521, primaryC: 0xFF1D4843,
+        onPrimaryC: 0xFFC5FFF4, secondaryC: 0xFF302450, onSecondaryC: 0xFFF4EEFF, tertiary: 0xFFFFD19F,
+        tertiaryDeep: 0xFFFFE1BC, tertiaryC: 0xFF4C342D, onTertiaryC: 0xFFFFE8D1)
+
+    private static let auroraLight = ToneSet(
+        surface: 0xFFF0F3F8, cLow: 0xFFF8FAFC, c: 0xFFFFFFFF, cHigh: 0xFFE7ECF5,
+        cHighest: 0xFFDCE4F1, onSurface: 0xFF15233C, onSurfaceVariant: 0xFF465672, outline: 0xFF5C6E89,
+        outlineVariant: 0xFFCCD7E7, primary: 0xFF125B49, onPrimary: 0xFFFFFFFF, primaryC: 0xFFD1EFE3,
+        onPrimaryC: 0xFF123C31, secondaryC: 0xFFE0E7F8, onSecondaryC: 0xFF223861, tertiary: 0xFF9E4A36,
+        tertiaryDeep: 0xFF7A3627, tertiaryC: 0xFFF6DBD1, onTertiaryC: 0xFF502619)
+
+    private static let auroraDark = ToneSet(
+        surface: 0xFF0F1623, cLow: 0xFF131E2D, c: 0xFF182539, cHigh: 0xFF213149,
+        cHighest: 0xFF283A53, onSurface: 0xFFF0F5FD, onSurfaceVariant: 0xFFB6C5DE, outline: 0xFF879CB9,
+        outlineVariant: 0xFF30435E, primary: 0xFFAAEACB, onPrimary: 0xFF102B25, primaryC: 0xFF204940,
+        onPrimaryC: 0xFFC6F9E2, secondaryC: 0xFF293B59, onSecondaryC: 0xFFD8E6FF, tertiary: 0xFFF2AA89,
+        tertiaryDeep: 0xFFFFD8C5, tertiaryC: 0xFF533527, onTertiaryC: 0xFFFFDECB)
 
     /// Смесь двух цветов (для заливки главной у палитр, кроме «Шалфея»).
     static func mix(_ a: UInt32, _ b: UInt32, _ k: Double) -> UInt32 {

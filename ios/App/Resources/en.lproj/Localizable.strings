@@ -1,4 +1,4 @@
-/* Goji VPN iOS — English */
+/* Goji iOS — English */
 
 "tab.home" = "Home";
 "tab.servers" = "Servers";
@@ -21,7 +21,7 @@
 "error.session_expired" = "Session expired — please sign in again";
 
 "privacy.title" = "Before you start";
-"privacy.lead" = "Goji VPN encrypts your traffic and routes it through our servers. Here is exactly what we keep — and what we don't.";
+"privacy.lead" = "Goji encrypts your traffic and routes it through our servers. Here is exactly what we keep — and what we don't.";
 "privacy.collected" = "What we keep";
 "privacy.not_collected" = "What we never do";
 "privacy.item.email" = "Your email — to sign you in and restore access.";
@@ -53,13 +53,13 @@
 "verify.resend" = "Send the code again";
 "verify.resend_in" = "Resend in %ld s";
 
-"scanner.hint" = "Point the camera at the QR code in Goji VPN on your other device: Account → Move sign-in";
+"scanner.hint" = "Point the camera at the QR code in Goji on your other device: Account → Move sign-in";
 "scanner.denied" = "No camera access. Allow it in Settings to scan the QR code.";
 "scanner.open_settings" = "Open Settings";
 
 "transfer.title" = "Move sign-in";
 "transfer.subtitle" = "QR code to sign in on another device of yours";
-"transfer.sheet.text" = "Scan this code in Goji VPN on your other device (sign-in screen → \"Sign in with a QR code\"). A code will arrive at your email — enter it there.";
+"transfer.sheet.text" = "Scan this code in Goji on your other device (sign-in screen → \"Sign in with a QR code\"). A code will arrive at your email — enter it there.";
 "transfer.warning" = "The code only holds your email address: it can't sign in without the code from the email.";
 "transfer.load_failed" = "Couldn't open the QR code — check the internet and try again";
 "transfer.qr.a11y" = "QR code to sign in on another device";
@@ -67,7 +67,7 @@
 "transfer.confirm.text" = "The app will send a sign-in code to the email of the account that shows this code.";
 "transfer.confirm.replace" = "You are already signed in. The app will sign out and send a sign-in code to the email of the account from the other device.";
 "transfer.confirm.yes" = "Sign in";
-"transfer.error.invalid" = "This is not a Goji VPN sign-in code";
+"transfer.error.invalid" = "This is not a Goji sign-in code";
 "transfer.error.expired" = "This QR code is from an old Goji version — update the app on the other device or sign in with email";
 
 "connect.headline.on" = "You're in %@";
@@ -189,7 +189,7 @@
 "settings.appearance" = "Appearance";
 "settings.theme" = "Theme";
 "settings.language" = "Language";
-"settings.language.desc" = "Change it in iOS Settings for Goji VPN";
+"settings.language.desc" = "Change it in iOS Settings for Goji";
 "settings.haptics" = "Haptics on connect";
 "settings.about" = "About";
 "settings.account" = "Account";
@@ -238,7 +238,7 @@
 "leak.dns" = "DNS resolver";
 "leak.ip_leak" = "The VPN address matches your real one — reconnect.";
 "leak.dns_leak" = "DNS queries seem to go through your provider.";
-"leak.verdict.safe" = "No leaks found";
+"leak.verdict.safe" = "No leaks found in checked data";
 "leak.verdict.leak" = "Leak detected";
 "leak.verdict.off" = "VPN is off — this is your real address";
 "leak.verdict.error" = "Couldn't get data, please try again";
@@ -327,21 +327,21 @@
 "notif.trial_ending" = "Your free trial ends in less than 12 hours.";
 "notif.payment.title" = "Plan renewed";
 "notif.payment.body" = "Your \"%@\" plan is valid until %@.";
-"notif.news.title" = "New message from Goji VPN";
+"notif.news.title" = "New message from Goji";
 
 "vpn.error.permission" = "Couldn't save the VPN configuration. Allow adding a VPN when iOS asks and try again.";
 "vpn.error.configuration" = "The VPN configuration is invalid — try enabling the VPN again.";
 "vpn.error.busy" = "A connection is in progress — wait for it to finish, then switch the server";
 "vpn.error.switch" = "Couldn't switch the server";
 
-"intent.connect.title" = "Turn on Goji VPN";
+"intent.connect.title" = "Turn on Goji";
 "intent.connect.desc" = "Connects the VPN to the selected server";
 "intent.connect.short" = "Turn on VPN";
-"intent.connect.done" = "Goji VPN is connecting: %@";
-"intent.disconnect.title" = "Turn off Goji VPN";
+"intent.connect.done" = "Goji is connecting: %@";
+"intent.disconnect.title" = "Turn off Goji";
 "intent.disconnect.desc" = "Disconnects the VPN";
 "intent.disconnect.short" = "Turn off VPN";
-"intent.disconnect.done" = "Goji VPN is off";
+"intent.disconnect.done" = "Goji is off";
 
 "demo.news" = "**New servers in Europe.** We've added nodes in Finland and Estonia — pick one on the Servers tab.";
 
@@ -401,7 +401,7 @@
 "journal.ev.leak_fail.text" = "Some requests bypass the tunnel";
 
 /* Отчёт о сбое (CrashReporter) */
-"crash.title" = "Goji VPN closed unexpectedly last time";
+"crash.title" = "Goji closed unexpectedly last time";
 "crash.text" = "Send an error report to support? It only contains a technical description of the crash — it helps us fix it faster.";
 "crash.send" = "Send";
 "crash.later" = "Not now";
@@ -419,3 +419,5 @@
 "onboarding.points2" = "Sign in with email — you'll get a code, the account is created automatically\nTurn on the free trial on the home screen\nTap the big button — and you're online";
 "onboarding.next" = "Next";
 "onboarding.skip" = "Skip";
+
+"settings.winter" = "Holiday theme · December and January";

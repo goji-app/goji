@@ -99,7 +99,7 @@ final class AppModel: ObservableObject {
     func sendCrashReport() async {
         guard let report = crashReport else { return }
         crashReport = nil
-        let header = "Goji VPN \(AppConstants.appVersion) (\(AppConstants.buildNumber)), iOS \(UIDevice.current.systemVersion), \(DeviceModel.identifier)"
+        let header = "Goji \(AppConstants.appVersion) (\(AppConstants.buildNumber)), iOS \(UIDevice.current.systemVersion), \(DeviceModel.identifier)"
         let request = CreateTicketRequest(subject: "Отчёт о сбое: iOS \(AppConstants.appVersion)", message: header + "\n\n" + report, queueId: nil)
         do {
             let _: CreateTicketResponse = try await APIClient.shared.post("api/support/tickets", body: request)

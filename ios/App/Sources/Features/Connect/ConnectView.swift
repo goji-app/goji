@@ -9,106 +9,241 @@ struct ConnectView: View {
     @EnvironmentObject private var store: SubscriptionStore
     @EnvironmentObject private var pings: PingService
     @EnvironmentObject private var network: NetworkMonitor
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var isVisible = false
     @StateObject private var quality = QualityProbe()
     @ObservedObject private var journal = NetworkJournal.shared
 
-    // Главная — макет 9a «Афиша × Прибор»: гигантский код страны, заливка всего поля цветом состояния,
-    // волосяная таблица, плоская кнопка. Нижняя панель — системный TabView iOS.
+    @AppStorage("flow.shape") private var shape = 0
+    @AppStorage("flow.accent") private var accent = 3
+    @AppStorage("flow.reduced") private var reduced = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var scheme
+
+    @State private var responseWave: CGFloat = 1
+
+    private func connectionLight(_ tint: Color) -> some View {
+        let path = RoundedRectangle(cornerRadius: shape == 1 ? 27 : 65, style: .continuous)
+        return ZStack {
+            if vpn.phase == .connecting || vpn.phase == .disconnecting {
+                path.stroke(tint.opacity(0.28), lineWidth: 1)
+                if !reduced && !reduceMotion && scenePhase == .active {
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { tick in
+                        let progress = CGFloat((tick.date.timeIntervalSinceReferenceDate / 1.18).truncatingRemainder(dividingBy: 1))
+                        let stroke = StrokeStyle(lineWidth: 2.6, lineCap: .round)
+                        ZStack {
+                            path.trim(from: progress, to: min(1, progress + 0.32)).stroke(tint, style: stroke)
+                            if progress > 0.68 {
+                                path.trim(from: 0, to: progress - 0.68).stroke(tint, style: stroke)
+                            }
+                        }.shadow(color: tint.opacity(0.45), radius: 4)
+                    }
+                }
+            } else if vpn.phase == .connected && !reduced && !reduceMotion {
+                path.stroke(tint, lineWidth: 2).padding(-12 * responseWave)
+                    .opacity(Double(1 - responseWave))
+            }
+        }
+        .padding(-4)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private var flowHeader: some View {
+        HStack(spacing: 8) {
+            GojiBrand().frame(width: 44, height: 44)
+            (Text("GOJI ").foregroundColor(scheme == .dark ? Color(red: 244.0/255, green: 240.0/255, blue: 1) : Color(red: 23.0/255, green: 23.0/255, blue: 44.0/255))
+                + Text("Orbit").foregroundColor(scheme == .dark ? Color(red: 189.0/255, green: 167.0/255, blue: 1) : Color(red: 88.0/255, green: 72.0/255, blue: 171.0/255)))
+                .font(.headline.bold()).lineLimit(1).minimumScaleFactor(0.75)
+                .accessibilityLabel("GOJI Orbit")
+            Spacer()
+            Button { model.tab = .subscription } label: {
+                Group {
+                    if let sub = store.subscription {
+                        Text(AppLanguage.isRussian ? "Осталось \(sub.daysLeft) дн." : "\(sub.daysLeft) days left")
+                    } else { Text(AppLanguage.isRussian ? "Подписка" : "Plan") }
+                }.font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7).padding(.horizontal, 8).padding(.vertical, 9)
+                    .foregroundStyle(scheme == .dark ? Color.yellow : Color.brown)
+                    .background(Capsule().fill(Color.orange.opacity(0.16)))
+            }
+        }.padding(.vertical, 4)
+    }
+    private func halo(_ color: Color) -> some View {
+        Canvas { ctx, size in
+            let radius = Double(min(size.width, size.height)) * 0.41
+            for j in 0..<FlowDesign.lines {
+                var path = Path()
+                let k = Double(j) / Double(FlowDesign.lines - 1)
+                for n in 0..<128 {
+                    let a = Double(n) * Double.pi / 64
+                    let r = radius * (0.72 + 0.35*k + 0.085*sin(a*3+4*k) + 0.065*cos(a*5-3*k))
+                    let point = CGPoint(x: size.width/2 + CGFloat(cos(a)*r), y: size.height/2 + CGFloat(sin(a)*r))
+                    if n == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                }
+                path.closeSubpath()
+                ctx.stroke(path, with: .color(color.opacity(0.09+0.2*k)), lineWidth: 0.85)
+            }
+        }.frame(width: 146,height: 146).allowsHitTesting(false)
+    }
+
+    private var flowServers: some View {
+        HStack(spacing: 6) {
+            Button { model.tab = .servers } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(AppLanguage.isRussian ? "Сервер" : "Server").font(.caption).foregroundStyle(GojiColor.textSecondary)
+                        Text(store.selectedNode?.displayName ?? "—").font(.subheadline.bold()).lineLimit(1)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                }.padding(.horizontal, 12).frame(height: 48).background(GlassSurface())
+            }
+            ForEach([-1,1],id: \.self) { step in
+                Button { nextNode(step) } label: {
+                    Image(systemName: step < 0 ? "chevron.left" : "chevron.right")
+                        .frame(width: 44,height: 48).background(GlassSurface())
+                }.disabled(vpn.phase != .disconnected || store.nodes.count < 2)
+            }
+        }.buttonStyle(.plain)
+    }
+
+    private func tile(_ icon: String,_ title: String) -> some View {
+        VStack(spacing:4) {
+            Image(systemName:icon).foregroundStyle(GojiColor.primary)
+            Text(title).font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.7)
+        }.frame(maxWidth:.infinity,minHeight:48).background(GlassSurface())
+    }
+    private var quickAccess: some View {
+        HStack(spacing:6) {
+            NavigationLink { JournalView() } label: { tile("bolt.fill",AppLanguage.isRussian ? "Журнал" : "Log") }
+            NavigationLink { LeakCheckView() } label: { tile("shield.fill",AppLanguage.isRussian ? "Утечки" : "Leaks") }
+            Button { model.tab = .settings } label: { tile("globe",AppLanguage.isRussian ? "Режим" : "Mode") }
+            Button { model.tab = .subscription } label: { tile("tag.fill",AppLanguage.isRussian ? "Подписка" : "Plan") }
+        }.buttonStyle(.plain)
+    }
+
+    private func powerCard(_ compact: Bool) -> some View {
+        let tint: Color = homeState == 1 ? Color(red: 1,green: 0.87,blue: 0.6) : accent == 3 ? GojiColor.primary : accent == 1 ? Color(red: 189.0/255, green: 167.0/255, blue: 1) : accent == 2 ? Color(red: 1,green: 0.76,blue: 0.58) : Color(red: 0.47,green: 0.94,blue: 0.84)
+        return VStack(spacing: compact ? 3 : 7) {
+            HStack {
+                Text(codeLabel).font(.system(size: compact ? 26 : 32,weight:.bold)).foregroundStyle(GojiColor.primary)
+                Spacer()
+                Text(stateTag).font(.caption.bold()).padding(9).background(GlassSurface())
+            }
+            ZStack {
+            if shape == 0 && !reduced && !reduceMotion && !compact { halo(tint) }
+            Button { Task { await vpn.toggle() } } label: {
+                Image(systemName: "power").font(.system(size: compact ? 30 : 43, weight: .medium))
+                    .foregroundStyle(accent == 3 && homeState != 1 ? GojiColor.onPrimary : Color.black.opacity(0.85))
+                    .frame(width: shape == 2 ? FlowDesign.pill : (compact ? 68 : FlowDesign.power), height: compact ? 68 : (shape == 2 ? FlowDesign.shortSide : FlowDesign.power))
+                    .background(RoundedRectangle(cornerRadius: shape == 1 ? 23 : 49).fill(tint.gradient))
+                    .overlay { connectionLight(tint) }
+                    .shadow(color: tint.opacity(reduced ? 0 : 0.34), radius: 16, y: 6)
+            }
+            .buttonStyle(.plain)
+            .disabled(vpn.phase == .disconnecting || (store.nodes.isEmpty && vpn.phase == .disconnected))
+            .accessibilityLabel(buttonText)
+            .accessibilityHint(vpn.phase == .disconnected ? L("connect.a11y.connect") : vpn.phase == .connected ? L("connect.a11y.disconnect") : "")
+            }
+            Text(buttonText).font(.headline)
+            flowServers
+        }
+        .padding(compact ? 8 : 12).frame(maxWidth: .infinity).background(GlassSurface(highlighted: homeState == 2))
+    }
+
     var body: some View {
         let state = homeState
-        let fill = state == 2 ? GojiColor.homeOnFill : state == 1 ? GojiColor.homeBusyFill : GojiColor.surface
-        let ink = state == 2 ? GojiColor.homeOnInk : state == 1 ? GojiColor.homeBusyInk : GojiColor.textPrimary
-        let mut = state == 0 ? GojiColor.textSecondary : ink.opacity(0.78)
-        let line = state == 0 ? GojiColor.outlineVariant : ink.opacity(0.22)
-        let button = state == 1 ? GojiColor.homeBusyButton : GojiColor.inkButton
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack {
-                        Text(stateTag).font(GojiFont.mono(11)).foregroundStyle(mut)
-                        Spacer()
-                        Text(counter).font(GojiFont.mono(11)).foregroundStyle(mut)
-                    }
-                    .padding(.top, 14)
-                    CodeText(text: codeLabel, filled: state != 0, ink: ink, outline: GojiColor.outlineVariant, background: fill)
-                        .frame(height: 205)
-                        .padding(.top, 6)
-                        .onTapGesture { nextNode() }
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(displayGeo?.displayName ?? codeLabel)
-                        .accessibilityAddTraits(.isButton)
-                    Text(titleText)
-                        .font(GojiFont.manrope(30, .semibold, relativeTo: .largeTitle))
-                        .foregroundStyle(ink)
-                        .padding(.top, 4)
-                    Text(subtitleText)
-                        .font(GojiFont.manrope(14))
-                        .foregroundStyle(mut)
-                        .padding(.top, 6)
-                        .frame(minHeight: 40, alignment: .topLeading)
-                    if let banner = currentBanner {
-                        BannerView(text: banner.text, kind: banner.kind, action: errorAction) { dismissBanner() }
-                            .padding(.top, 10)
-                    }
-                    if store.subscription == nil && store.subscriptionLoaded { NoSubscriptionCard().padding(.top, 10) }
+        let ink = GojiColor.textPrimary
+        let mut = GojiColor.textSecondary
+        let line = GojiColor.outlineVariant
+        GeometryReader { geo in
+            let compact = geo.size.height < 705
+            let landscape = geo.size.width > geo.size.height
+            let layout = landscape ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 8))
+            VStack(spacing: 6) {
+                if !landscape || geo.size.height > 365 { flowHeader }
+                layout {
+                    powerCard(compact)
                     VStack(spacing: 0) {
-                        row(AppLanguage.isRussian ? "УЗЕЛ" : "NODE", line: line, mut: mut) {
-                            Text(store.selectedNode?.geo?.displayCity ?? store.selectedNode?.displayName ?? "—")
-                                .font(GojiFont.mono(13)).foregroundStyle(ink).lineLimit(1)
-                        }
-                        row(AppLanguage.isRussian ? "ПИНГ" : "PING", line: line, mut: mut) {
-                            HStack(spacing: 10) {
-                                PingScale(ms: quality.pingMs, marker: ink).frame(width: 96)
-                                Text(quality.pingMs.map { String($0) } ?? "—")
-                                    .font(GojiFont.mono(13, .semibold)).foregroundStyle(ink)
+                        Text(AppLanguage.isRussian ? "Состояние сети" : "Network").font(.headline)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 8)
+                        HStack(spacing: 0) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(AppLanguage.isRussian ? "Пинг (мс)" : "Ping (ms)").font(.system(size: 12)).foregroundStyle(mut)
+                                Text(vpn.phase == .connected ? (quality.pingMs.map { String($0) } ?? "—") : "—")
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .accessibilityElement(children: .combine)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(AppLanguage.isRussian ? "В сети" : "Online").font(.system(size: 12)).foregroundStyle(mut)
+                                if vpn.phase == .connected, let since = vpn.connectedSince {
+                                    Text(since, style: .timer)
+                                } else { Text("—") }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .accessibilityElement(children: .combine)
                         }
-                        row(AppLanguage.isRussian ? "В СЕТИ" : "ONLINE", line: line, mut: mut) {
-                            if vpn.phase == .connected, let since = vpn.connectedSince {
-                                Text(since, style: .timer).font(GojiFont.mono(13)).foregroundStyle(ink)
-                            } else {
-                                Text("—").font(GojiFont.mono(13)).foregroundStyle(ink)
-                            }
-                        }
-                        row(AppLanguage.isRussian ? "СКОРОСТЬ" : "SPEED", line: line, mut: mut) {
+                        .font(GojiFont.mono(17, .semibold)).foregroundStyle(ink)
+                        .padding(.vertical, compact ? 4 : 10)
+                        row(AppLanguage.isRussian ? "Скорость" : "Speed", line: line, mut: mut) {
                             Text(vpn.phase == .connected
                                  ? String(format: "↓ %.1f  ↑ %.1f", vpn.downBytesPerSec / 1_000_000, vpn.upBytesPerSec / 1_000_000) + (AppLanguage.isRussian ? " МБ/с" : " MB/s")
                                  : "—")
                                 .font(GojiFont.mono(13)).foregroundStyle(ink)
                         }
-                        Rectangle().fill(line).frame(height: 1)
+                        SpeedSparkline(down: vpn.phase == .connected ? vpn.downHistory : [], up: vpn.phase == .connected ? vpn.upHistory : [])
+                            .frame(minHeight: 8, maxHeight: .infinity)
+                        if !compact {
+                            row(AppLanguage.isRussian ? "Движок" : "Engine", line: line, mut: mut) {
+                                Text("Xray").font(.subheadline.bold()).foregroundStyle(GojiColor.primary)
+                            }
+                        }
                     }
-                    .padding(.top, 14)
+                    .padding(compact ? 8 : 12).background(GlassSurface())
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 16)
+                quickAccess
             }
-            .scrollIndicators(.hidden)
-            .refreshable { await store.refresh() }
-
-            Button { Task { await vpn.toggle() } } label: {
-                Text(buttonText)
-                    .font(GojiFont.mono(14, .bold))
-                    .tracking(0.8)
-                    .foregroundStyle(GojiColor.inkButtonText)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 56)
-                    .background(RoundedRectangle(cornerRadius: 2).fill(button))
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .overlay(alignment: .top) {
+                if let banner = currentBanner {
+                    BannerView(text: banner.text, kind: banner.kind, action: errorAction) { dismissBanner() }
+                        .background(GojiColor.glassStrong).padding(10)
+                } else if store.subscription == nil && store.subscriptionLoaded {
+                    NoSubscriptionCard().padding(10)
+                }
             }
-            .buttonStyle(.plain)
-            .disabled(store.nodes.isEmpty && vpn.phase == .disconnected)
-            .padding(.horizontal, 20)
-            .padding(.bottom, 12)
-            .accessibilityLabel(vpn.phase == .disconnected ? L("connect.cta.on") : L("connect.cta.off"))
-            .accessibilityHint(vpn.phase == .disconnected ? L("connect.a11y.connect") : L("connect.a11y.disconnect"))
         }
-        .background(fill.ignoresSafeArea())
-        .animation(.easeInOut(duration: 0.5), value: state)
+        .background(GlassBackdrop())
+        .animation(reduced || reduceMotion ? nil : .easeInOut(duration: 0.35), value: state)
         .toolbar(.hidden, for: .navigationBar)
-        .onAppear { quality.setActive(vpn.phase == .connected) }
-        .onDisappear { quality.setActive(false) }
-        .onChange(of: vpn.phase) { phase in quality.setActive(phase == .connected) }
+        .contextMenu {
+            Button { Task { await store.refresh() } } label: {
+                Label(AppLanguage.isRussian ? "Обновить подписку" : "Refresh subscription", systemImage: "arrow.clockwise")
+            }
+        }
+        .onAppear {
+            isVisible = true
+            updateMonitoring()
+        }
+        .onDisappear {
+            isVisible = false
+            updateMonitoring()
+        }
+        .onChange(of: vpn.phase) { phase in
+            updateMonitoring()
+            if phase == .connected && !reduceMotion && !reduced {
+                withAnimation(.easeOut(duration: 0.76)) { responseWave = 1 }
+            } else {
+                responseWave = phase == .connecting ? 0 : 1
+            }
+        }
+        .onChange(of: scenePhase) { _ in updateMonitoring() }
+    }
+
+    private func updateMonitoring() {
+        let active = isVisible && scenePhase == .active
+        vpn.setStatsVisible(active)
+        quality.setActive(active && vpn.phase == .connected)
     }
 
     // MARK: - Состояние главной (макет 9a)
@@ -164,10 +299,10 @@ struct ConnectView: View {
     }
 
     /// Тап по коду страны: следующий узел списка (пока не идёт подключение).
-    private func nextNode() {
+    private func nextNode(_ step: Int = 1) {
         guard vpn.phase == .disconnected, store.nodes.count > 1 else { return }
         let i = store.nodes.firstIndex(where: { $0.id == store.selectedNode?.id }) ?? -1
-        store.select(store.nodes[(i + 1) % store.nodes.count].id)
+        store.select(store.nodes[(i + step + store.nodes.count) % store.nodes.count].id)
         Haptics.light()
     }
 
@@ -243,8 +378,7 @@ struct ConnectView: View {
         }()
         return HStack {
             HStack(spacing: 8) {
-                Image("Mascot")
-                    .resizable()
+                GojiBrand()
                     .scaledToFit()
                     .padding(4)
                     .frame(width: 28, height: 28)
@@ -704,6 +838,7 @@ final class QualityProbe: ObservableObject {
         var warmedUp = false
         while !Task.isCancelled {
             let ms = await probeOnce()
+            guard !Task.isCancelled else { return }
             if !warmedUp && ms >= 0 {
                 warmedUp = true
                 continue

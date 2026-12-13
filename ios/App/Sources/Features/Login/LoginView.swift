@@ -75,7 +75,7 @@ struct LoginView: View {
                     .foregroundStyle(GojiColor.inkButtonText)
                     .frame(maxWidth: .infinity)
                     .frame(height: 56)
-                    .background(RoundedRectangle(cornerRadius: 2).fill(GojiColor.inkButton))
+                    .background(RoundedRectangle(cornerRadius: GojiMetrics.buttonRadius, style: .continuous).fill(GojiColor.inkButton))
                 }
                 .buttonStyle(.plain)
                 .disabled(sending)

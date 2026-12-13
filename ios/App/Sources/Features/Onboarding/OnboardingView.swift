@@ -24,8 +24,7 @@ struct OnboardingView: View {
 
     private func intro(_ content: (title: String, points: String)) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            Image("Mascot")
-                .resizable()
+            GojiBrand()
                 .scaledToFit()
                 .frame(width: 96, height: 96)
                 .accessibilityHidden(true)

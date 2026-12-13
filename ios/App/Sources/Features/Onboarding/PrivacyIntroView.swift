@@ -20,8 +20,7 @@ struct PrivacyIntroView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Image("Mascot")
-                    .resizable()
+                GojiBrand()
                     .scaledToFit()
                     .frame(width: 96, height: 96)
                     .accessibilityHidden(true)

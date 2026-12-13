@@ -1,6 +1,6 @@
 import AppIntents
 
-/// Команды для «Быстрых команд» и Siri: «Включи Goji VPN» / «Выключи Goji VPN».
+/// Команды для «Быстрых команд» и Siri: «Включи Goji» / «Выключи Goji».
 /// Выполняются в фоне без открытия приложения (запуск туннеля через NETunnelProviderManager).
 struct ConnectVPNIntent: AppIntent {
     static var title: LocalizedStringResource = "intent.connect.title"

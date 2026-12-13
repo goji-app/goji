@@ -1,7 +1,7 @@
 import Foundation
 
 /// Локализованная строка из Localizable.strings (ru — основной язык, en — второй).
-/// Язык выбирает система (Настройки iOS → Goji VPN → Язык), отдельного переключателя в
+/// Язык выбирает система (Настройки iOS → Goji → Язык), отдельного переключателя в
 /// приложении нет — так рекомендует Apple для приложений с несколькими локализациями.
 func L(_ key: String) -> String {
     NSLocalizedString(key, bundle: AppLanguage.bundle, comment: "")
@@ -19,7 +19,7 @@ enum AppLanguage {
         set { UserDefaults.standard.set(newValue, forKey: "app.lang") }
     }
     /// Язык интерфейса: выбор пользователя, иначе тот, что iOS выбрала для приложения.
-    static var code: String { override ?? Bundle.main.preferredLocalizations.first ?? "ru" }
+    static var code: String { Self.override ?? Bundle.main.preferredLocalizations.first ?? "ru" }
     /// Пакет строк выбранного языка (для L()).
     static var bundle: Bundle {
         guard let o = override, let path = Bundle.main.path(forResource: o, ofType: "lproj"), let b = Bundle(path: path) else { return .main }

@@ -5,7 +5,9 @@ import BackgroundTasks
 /// выбирает iOS — гарантий частоты нет, поэтому критичное (напоминания об окончании
 /// подписки) планируется заранее локальными уведомлениями, а не здесь.
 enum BackgroundTasks {
-    static let refreshId = "xyz.gojihub.vpn.refresh"
+    static let refreshId =
+        (Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String])?.first
+        ?? "xyz.gojihub.vpn.refresh"
 
     static func register() {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: refreshId, using: nil) { task in
@@ -29,7 +31,7 @@ enum BackgroundTasks {
         let work = Task { @MainActor in
             await SubscriptionStore.shared.refresh()
             await GeoDataUpdater.refreshIfNeeded()
-            task.setTaskCompleted(success: true)
+            task.setTaskCompleted(success: !Task.isCancelled)
         }
         task.expirationHandler = { work.cancel() }
     }

@@ -2,12 +2,32 @@ import Foundation
 
 /// Константы, общие для приложения и расширения туннеля.
 enum AppConstants {
-    /// App Group — читается из Info.plist (ключ GojiAppGroup), чтобы идентификатор задавался
-    /// в одном месте (Config/Base.xcconfig) и не расходился между целями.
-    static let appGroup: String = Bundle.main.object(forInfoDictionaryKey: "GojiAppGroup") as? String
-        ?? "group.xyz.gojihub.vpn"
-    static let tunnelBundleId: String = Bundle.main.object(forInfoDictionaryKey: "GojiTunnelBundleId") as? String
-        ?? "xyz.gojihub.vpn.tunnel"
+    static let appGroup: String = {
+        let configured = Bundle.main.object(forInfoDictionaryKey: "GojiAppGroup") as? String
+            ?? "group.xyz.gojihub.vpn"
+        let files = FileManager.default
+        if files.containerURL(forSecurityApplicationGroupIdentifier: configured) != nil {
+            return configured
+        }
+
+        // Re-signers can append the Apple Team ID to the app and its App Group.
+        let main = Bundle.main
+        let host = main.bundleURL.pathExtension == "appex"
+            ? Bundle(url: main.bundleURL.deletingLastPathComponent().deletingLastPathComponent())
+            : main
+        guard let identifier = host?.bundleIdentifier else { return configured }
+        let adjusted = "group." + identifier
+        return files.containerURL(forSecurityApplicationGroupIdentifier: adjusted) == nil ? configured : adjusted
+    }()
+
+    static let tunnelBundleId: String = {
+        if let url = Bundle.main.builtInPlugInsURL?.appendingPathComponent("PacketTunnel.appex"),
+           let identifier = Bundle(url: url)?.bundleIdentifier {
+            return identifier
+        }
+        return Bundle.main.object(forInfoDictionaryKey: "GojiTunnelBundleId") as? String
+            ?? "xyz.gojihub.vpn.tunnel"
+    }()
 
     /// Хосты кабинета и сайта загрузки — из Info.plist (Config/Hosts.local.xcconfig, в репозитории
     /// их нет). Пустое значение — ошибка сборки: в Debug падаем сразу при запуске, в Release
@@ -35,7 +55,7 @@ enum AppConstants {
     static let termsURL = URL(string: "https://telegra.ph/Polzovatelskoe-soglashenie-Goji-VPN-09-20")!
 
     static let defaultPingURL = "https://cp.cloudflare.com/generate_204"
-    static let tunnelSessionName = "Goji VPN"
+    static let tunnelSessionName = "Goji"
 
     static var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"

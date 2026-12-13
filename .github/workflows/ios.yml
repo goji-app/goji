@@ -14,6 +14,10 @@ on:
     paths: ['ios/**', '!ios/docs/**', '!**/*.md', '.github/workflows/ios.yml']
   workflow_dispatch:
     inputs:
+      sideload:
+        description: "Package an IPA for re-signing on iPhone"
+        type: boolean
+        default: false
       testflight:
         description: "Собрать подписанный архив и загрузить в TestFlight"
         type: boolean
@@ -102,6 +106,18 @@ jobs:
           APP=build/device/Build/Products/Release-iphoneos/GojiVPN.app
           du -sh "$APP" "$APP/PlugIns/PacketTunnel.appex"
           plutil -p "$APP/Info.plist" | grep -E 'CFBundleShortVersionString|CFBundleVersion'
+
+      - name: Package IPA for re-signing
+        if: github.event_name == 'workflow_dispatch' && inputs.sideload
+        run: |
+          bash Scripts/sideload-ipa.sh build/device/Build/Products/Release-iphoneos/GojiVPN.app
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && inputs.sideload
+        with:
+          name: ios-sideload
+          path: ios/build/sideload/*.ipa
+          if-no-files-found: error
 
       - name: Снимки экрана (демо-режим)
         run: |

@@ -471,7 +471,7 @@ struct MessageBubble: View {
 enum SupportAttachments {
     /// Журналы приложения и туннеля одним файлом — без токенов и содержимого профилей.
     static func logsFile() -> APIClient.UploadFile {
-        let header = "Goji VPN iOS \(AppConstants.appVersion) (\(AppConstants.buildNumber)), iOS \(UIDevice.current.systemVersion), \(DeviceModel.identifier)\n\n"
+        let header = "Goji iOS \(AppConstants.appVersion) (\(AppConstants.buildNumber)), iOS \(UIDevice.current.systemVersion), \(DeviceModel.identifier)\n\n"
         let data = Data((header + AppLog.exportAll()).utf8)
         return APIClient.UploadFile(name: "goji-ios-logs.txt", mimeType: "text/plain", data: data)
     }

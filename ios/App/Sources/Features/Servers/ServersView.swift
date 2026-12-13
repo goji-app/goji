@@ -139,11 +139,10 @@ struct ServerRow: View {
                     if checking {
                         ProgressView().scaleEffect(0.6)
                     } else {
-                        Text(ping.map { $0 >= 0 ? String($0) : "×" } ?? "—")
+                        Text(ping.map { $0 >= 0 ? String($0) + (AppLanguage.isRussian ? " мс" : " ms") : "—" } ?? "—")
                             .font(GojiFont.mono(13, .semibold))
                             .foregroundStyle(GojiColor.textPrimary)
                     }
-                    PingScale(ms: ping, height: 4).frame(width: 48)
                 }
                 .frame(minWidth: 56, minHeight: 44)
             }
@@ -161,8 +160,7 @@ struct ServerRow: View {
         }
         .padding(.vertical, 4)
         .padding(.horizontal, 10)
-        .background(selected ? GojiColor.glass : Color.clear)
-        .overlay(alignment: .leading) { if selected { Rectangle().fill(GojiColor.textPrimary).frame(width: 3) } }
-        .overlay(alignment: .top) { Rectangle().fill(GojiColor.outlineVariant).frame(height: 1) }
+        .background(GlassSurface(highlighted: selected))
+        .padding(.vertical, 4)
     }
 }
