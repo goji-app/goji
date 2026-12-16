@@ -77,7 +77,7 @@ struct SubscriptionView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .task(id: store.subscription?.id) { await account.load(subscriptionId: store.subscription?.id) }
-        .sheet(isPresented: $showTransfer) { TransferQRSheet() }
+        .orbitSheet(isPresented: $showTransfer) { TransferQRSheet() }
         .navigationDestination(isPresented: $showSupport) { SupportListView() }
         .alert(L("devices.rename.title"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField(L("devices.rename.label"), text: $newName)
@@ -477,7 +477,6 @@ struct TransferQRSheet: View {
                 ToolbarItem(placement: .confirmationAction) { Button(L("common.done")) { dismiss() } }
             }
         }
-        .presentationDetents([.large])
     }
 }
 

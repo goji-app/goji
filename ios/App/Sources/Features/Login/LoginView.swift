@@ -105,7 +105,7 @@ struct LoginView: View {
         }
         .onAppear { takeTransferEmail() }
         .onChange(of: model.transferEmail) { _ in takeTransferEmail() }
-        .sheet(isPresented: $showScanner) {
+        .orbitSheet(isPresented: $showScanner) {
             QRScannerSheet { code in
                 showScanner = false
                 if AuthService.isTransferURI(code) {

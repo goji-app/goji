@@ -97,9 +97,6 @@ final class NetworkMonitor: ObservableObject {
         guard store.selectedNode?.id != target.id else { return }
         store.select(target.id)
         NetworkJournal.shared.log(reachable ? .switchCellularEU : .switchCellularLTE, target.displayName)
-        banner = Banner(
-            text: reachable ? L("banner.cellular_eu", eu.displayName) : L("banner.cellular_lte", lte.displayName),
-            kind: .warning
-        )
+        banner = reachable ? nil : Banner(text: L("banner.cellular_lte", lte.displayName), kind: .warning)
     }
 }

@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct GlassBackdrop: View {
-    @AppStorage("flow.scene") private var scene = 3
+    private let scene = 3
     var body: some View {
         let color = FlowDesign.scenes.indices.contains(scene) ? FlowDesign.scenes[scene] : GojiColor.primary
         ZStack {
@@ -27,42 +27,36 @@ struct GlassBackdrop: View {
 }
 
 struct FlowControls: View {
-    let paletteId: String
-    @AppStorage("flow.transparency") private var transparency = 40.0
-    @AppStorage("flow.surface") private var surface = 0
-    @AppStorage("flow.corners") private var corners = 1
-    @AppStorage("flow.shape") private var shape = 0
     @AppStorage("flow.reduced") private var reduced = false
-    @AppStorage("flow.scene") private var scene = 3
-    @AppStorage("flow.accent") private var accent = 3
-
-    private func pick(_ ru: String, _ en: String, _ value: Binding<Int>) -> some View {
-        let options = (AppLanguage.isRussian ? ru : en).components(separatedBy: "|")
-        return VStack(alignment: .leading, spacing: 6) {
-            Text(options[0]).font(GojiFont.caption()).foregroundStyle(GojiColor.textSecondary)
-            Picker(options[0], selection: value) {
-                ForEach(1..<options.count, id: \.self) { i in Text(options[i]).tag(i - 1) }
-            }.pickerStyle(.segmented).controlSize(.small)
-        }
-    }
 
     var body: some View {
-        VStack(spacing: 16) {
-            pick("Поверхность|Стекло|Матовое|Керамика","Surface|Glass|Frosted|Ceramic",$surface)
-            VStack(alignment: .leading) {
-                Text((AppLanguage.isRussian ? "Прозрачность панелей" : "Panel transparency") + " · " + String(Int(transparency)) + "%").font(.caption)
-                Slider(value: $transparency, in: 0...85, step: 5)
+        Toggle(AppLanguage.isRussian ? "Меньше эффектов" : "Reduce effects", isOn: $reduced)
+            .padding(.vertical, 8)
+    }
+}
+
+extension View {
+    func orbitSheet<Panel: View>(isPresented: Binding<Bool>, maxHeight: CGFloat = 680,
+                                 @ViewBuilder panel: @escaping () -> Panel) -> some View {
+        fullScreenCover(isPresented: isPresented) {
+            let layer = ZStack {
+                Color.black.opacity(0.55).ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { isPresented.wrappedValue = false }
+                panel()
+                    .frame(maxWidth: 560, maxHeight: maxHeight)
+                    .background(Color(red: 0.04, green: 0.10, blue: 0.18))
+                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.16), lineWidth: 1).allowsHitTesting(false))
+                    .padding(18)
+            }.preferredColorScheme(.dark)
+            if #available(iOS 16.4, *) {
+                layer.presentationBackground(.clear)
+            } else {
+                layer.background(Color(red: 0.02, green: 0.07, blue: 0.14).ignoresSafeArea())
             }
-            pick("Округление|Строгое|Мягкое|Овальное","Corners|Sharp|Soft|Oval",$corners)
-            pick("Кнопка питания|Круг|Сквиркл|Капсула","Power button|Circle|Squircle|Pill",$shape)
-            pick("Фон|Лагуна|Ирис|Закат|Палитра","Scene|Lagoon|Iris|Sunset|Palette",$scene)
-            pick("Акцент|Мята|Ирис|Персик|Палитра","Accent|Mint|Iris|Peach|Palette",$accent)
-            Toggle(AppLanguage.isRussian ? "Меньше эффектов" : "Reduce effects", isOn: $reduced)
-        }.padding(.vertical, 8)
-            .onChange(of: paletteId) { _ in
-                scene = 3
-                accent = 3
-            }
+        }
     }
 }
 
@@ -82,19 +76,20 @@ struct GlassCard<Content: View>: View {
 }
 
 struct GlassSurface: View {
+    @Environment(\.colorScheme) private var orbitScheme
     var radius: CGFloat = GojiMetrics.cardRadius
     var highlighted = false
     var strong = false
-    @AppStorage("flow.transparency") private var transparency = 40.0
-    @AppStorage("flow.surface") private var surface = 0
-    @AppStorage("flow.corners") private var corners = 1
+    private let transparency = 40.0
+    private let surface = 0
+    private let corners = 1
     @AppStorage("flow.reduced") private var reduced = false
-    @AppStorage("flow.accent") private var accent = 3
+    private let accent = 3
     @Environment(\.accessibilityReduceTransparency) private var opaque
     var body: some View {
         let edge: CGFloat = FlowDesign.corners[min(max(corners, 0), 2)]
         let shape = RoundedRectangle(cornerRadius: edge, style: .continuous)
-        let tint = accent == 3 ? GojiColor.primary : accent == 1 ? Color.indigo : accent == 2 ? Color.orange : Color.mint
+        let tint = OrbitAccent.color(accent, dark: orbitScheme == .dark)
         ZStack {
             ZStack {
             if opaque || reduced || surface == 2 {
@@ -322,5 +317,16 @@ struct MessageCard: View {
             }
             .frame(maxWidth: .infinity)
         }
+    }
+}
+
+enum OrbitAccent {
+    static var names: [String] { AppLanguage.isRussian ? ["Мята", "Ирис", "Персик", "По палитре", "Лазурь", "Фуксия", "Лайм", "Золото", "Коралл", "Лёд", "Сирень", "Роза"] : ["Mint", "Iris", "Peach", "Palette", "Azure", "Fuchsia", "Lime", "Gold", "Coral", "Ice", "Lilac", "Rose"] }
+    static let colors: [Int] = [0x76F4D6, 0xBDA7FF, 0xFFBD90, 0x8EE8DF, 0x82C1FF, 0xFF93DC, 0xC2F776, 0xFFDA68, 0xFF978B, 0x83EFFB, 0xDAA6FF, 0xFFAFC8]
+    static let lightColors: [Int] = [0x006659,0x554CB0,0x9A4216,0x006659,0x0054A6,0x97176D,0x426400,0x785000,0xA32B23,0x006470,0x72269F,0x981348]
+    static func color(_ index: Int, dark: Bool) -> Color {
+        guard index != 3, colors.indices.contains(index) else { return GojiColor.primary }
+        let rgb = dark ? colors[index] : lightColors[index]
+        return Color(red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
     }
 }

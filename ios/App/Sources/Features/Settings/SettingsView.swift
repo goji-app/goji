@@ -5,7 +5,6 @@ struct SettingsView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var vpn: VPNController
     @Environment(\.openURL) private var openURL
-    @AppStorage("goji.winter") private var winter = true
     @State private var confirmLogout = false
 
     var body: some View {
@@ -58,23 +57,6 @@ struct SettingsView: View {
 
             SectionHeader(title: L("settings.appearance"))
             card {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(L("settings.theme"))
-                        .font(GojiFont.caption())
-                        .foregroundStyle(GojiColor.textSecondary)
-                    PillSegmented(options: ThemeMode.allCases, selection: $settings.themeMode, compact: true) { $0.title }
-                    DisclosureGroup {
-                        PaletteGrid(selected: $settings.paletteId)
-                    } label: {
-                        HStack {
-                            Text(AppLanguage.isRussian ? "Палитра" : "Palette")
-                            Spacer()
-                            Text(Palettes.byId(settings.paletteId).name)
-                                .foregroundStyle(GojiColor.textSecondary)
-                        }.frame(minHeight: 44)
-                    }
-                }
-                divider
                 Button {
                     if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
                 } label: {
@@ -82,11 +64,7 @@ struct SettingsView: View {
                 }
                 .buttonStyle(.plain)
                 divider
-                FlowControls(paletteId: settings.paletteId)
-                divider
-                Toggle(isOn: $winter) {
-                    RowLabel(icon: "snowflake", title: L("settings.winter"), showsChevron: false)
-                }
+                FlowControls()
                 divider
                 Toggle(isOn: $settings.haptics) {
                     RowLabel(icon: "hand.tap", title: L("settings.haptics"), showsChevron: false)
@@ -175,47 +153,5 @@ struct SubScreen<Content: View>: View {
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
-    }
-}
-
-
-/// Сетка образцов палитр: фон · акцент · тёплый акцент; выбранная — рамка.
-struct PaletteGrid: View {
-    @Binding var selected: String
-    @Environment(\.colorScheme) private var scheme
-
-    var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 8)], alignment: .leading, spacing: 8) {
-            ForEach(Palettes.all) { palette in
-                let tones = Palettes.tones(palette, dark: scheme == .dark)
-                Button {
-                    selected = palette.id
-                    Haptics.light()
-                } label: {
-                    VStack(spacing: 4) {
-                        HStack(spacing: 0) {
-                            Rectangle().fill(Color(UIColor(argb: tones.surface)))
-                            Rectangle().fill(Color(UIColor(argb: tones.primary)))
-                            Rectangle().fill(Color(UIColor(argb: tones.tertiary)))
-                        }
-                        .frame(height: 38)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(palette.id == selected ? GojiColor.primary : GojiColor.outlineVariant, lineWidth: palette.id == selected ? 2 : 1))
-                        .overlay(alignment: .topTrailing) {
-                            if palette.id == selected {
-                                Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.white,Color.black).padding(4)
-                            }
-                        }
-                        Text(palette.name)
-                            .font(GojiFont.manrope(11, .regular, relativeTo: .caption))
-                            .foregroundStyle(GojiColor.textSecondary)
-                            .lineLimit(1)
-                    }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(palette.name)
-                .accessibilityAddTraits(palette.id == selected ? .isSelected : [])
-            }
-        }
     }
 }

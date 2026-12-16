@@ -133,7 +133,10 @@ final class APIClient {
         request.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
         request.setValue(AppConstants.apiUserAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        if let token, !token.isEmpty {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue("rw_api_session=\(token)", forHTTPHeaderField: "Cookie")
+        }
         if let body {
             request.httpBody = body
             request.setValue(contentType, forHTTPHeaderField: "Content-Type")
@@ -169,12 +172,30 @@ final class APIClient {
 
     // MARK: - Куки сессии
 
+    static func sessionCookie(in response: HTTPURLResponse) -> String? {
+        cookie("rw_api_session", in: response) ?? cookie("rw_session_token", in: response)
+    }
+
     static func cookie(_ name: String, in response: HTTPURLResponse) -> String? {
         let headers = response.allHeaderFields.reduce(into: [String: String]()) { result, pair in
             if let key = pair.key as? String, let value = pair.value as? String { result[key] = value }
         }
-        let cookies = HTTPCookie.cookies(withResponseHeaderFields: headers, for: AppConstants.apiBaseURL)
-        return cookies.first { $0.name == name }?.value
+        let origin = response.url ?? AppConstants.apiBaseURL
+        let path = name == "rw_refresh_token" ? "/api/auth/refresh" : "/api/auth/me"
+        var latest = [String: HTTPCookie]()
+        for item in HTTPCookie.cookies(withResponseHeaderFields: headers, for: origin) where item.name == name {
+            let domain = item.domain.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+            guard let host = origin.host?.lowercased(), host == domain || host.hasSuffix("." + domain),
+                  path == item.path || path.hasPrefix(item.path.hasSuffix("/") ? item.path : item.path + "/") else { continue }
+            latest[domain + item.path] = item
+        }
+        return latest.values.filter { item in
+            guard !item.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+            if let age = item.properties?[.maximumAge], let seconds = Int(String(describing: age)) {
+                return seconds > 0
+            }
+            return (item.expiresDate ?? .distantFuture) > Date()
+        }.max { $0.path.count < $1.path.count }?.value
     }
 
     /// POST /api/auth/refresh с кукой rw_refresh_token → новый rw_session_token. Отказ — только
@@ -192,7 +213,7 @@ final class APIClient {
             return .temporary
         }
         if (200..<300).contains(http.statusCode) || http.statusCode == 409,
-           let fresh = Self.cookie("rw_session_token", in: http) {
+           let fresh = Self.sessionCookie(in: http) {
             if let rotated = Self.cookie("rw_refresh_token", in: http) { tokens.refreshToken = rotated }
             tokens.accessToken = fresh
             AppLog.i(.main, "сессия продлена")

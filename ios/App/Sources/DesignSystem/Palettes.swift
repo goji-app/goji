@@ -47,7 +47,19 @@ enum Palettes {
         GojiPalette(id: "moss", ru: "Мох", en: "Moss", hue: 125, sat: 0.45, accentHue: 20, neutralSat: 0.10, lightL: 0.28),
         GojiPalette(id: "mint", ru: "Мята", en: "Mint", hue: 160, sat: 0.65, accentHue: 12, neutralSat: 0.10, lightL: 0.25),
         GojiPalette(id: "slate", ru: "Сланец", en: "Slate", hue: 215, sat: 0.18, accentHue: 35, neutralSat: 0.07, lightL: 0.34),
-        GojiPalette(id: "graphite", ru: "Графит", en: "Graphite", hue: 220, sat: 0.04, accentHue: 30, neutralSat: 0.02, lightL: 0.30)
+        GojiPalette(id: "graphite", ru: "Графит", en: "Graphite", hue: 220, sat: 0.04, accentHue: 30, neutralSat: 0.02, lightL: 0.30),
+        GojiPalette(id: "pulsar", ru: "Пульсар", en: "Pulsar", hue: 248, sat: 0.84, accentHue: 166, neutralSat: 0.26, lightL: 0.38),
+        GojiPalette(id: "glacier", ru: "Ледник", en: "Glacier", hue: 192, sat: 0.82, accentHue: 32, neutralSat: 0.21, lightL: 0.23),
+        GojiPalette(id: "magenta", ru: "Сверхновая", en: "Supernova", hue: 324, sat: 0.76, accentHue: 187, neutralSat: 0.18, lightL: 0.35),
+        GojiPalette(id: "lagoon", ru: "Лагуна", en: "Lagoon", hue: 168, sat: 0.76, accentHue: 289, neutralSat: 0.25, lightL: 0.21),
+        GojiPalette(id: "eclipse", ru: "Затмение", en: "Eclipse", hue: 239, sat: 0.14, accentHue: 49, neutralSat: 0.16, lightL: 0.32),
+        GojiPalette(id: "copper", ru: "Медная луна", en: "Copper moon", hue: 21, sat: 0.77, accentHue: 191, neutralSat: 0.19, lightL: 0.31),
+        GojiPalette(id: "plasma", ru: "Плазма", en: "Plasma", hue: 285, sat: 0.8, accentHue: 87, neutralSat: 0.21, lightL: 0.34),
+        GojiPalette(id: "boreal", ru: "Полярный лес", en: "Polar forest", hue: 137, sat: 0.62, accentHue: 42, neutralSat: 0.22, lightL: 0.22),
+        GojiPalette(id: "sunrise", ru: "Рассвет", en: "Sunrise", hue: 4, sat: 0.78, accentHue: 207, neutralSat: 0.15, lightL: 0.36),
+        GojiPalette(id: "cobalt", ru: "Кобальт", en: "Cobalt", hue: 216, sat: 0.88, accentHue: 40, neutralSat: 0.24, lightL: 0.34),
+        GojiPalette(id: "honey", ru: "Солнечный свет", en: "Sunlight", hue: 47, sat: 0.95, accentHue: 254, neutralSat: 0.18, lightL: 0.22),
+        GojiPalette(id: "pearl", ru: "Жемчуг", en: "Pearl", hue: 313, sat: 0.13, accentHue: 179, neutralSat: 0.055, lightL: 0.32),
     ]
 
     static func byId(_ id: String?) -> GojiPalette { all.first { $0.id == id } ?? all[0] }

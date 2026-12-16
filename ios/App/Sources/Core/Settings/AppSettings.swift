@@ -1,21 +1,6 @@
 import Foundation
 import SwiftUI
 
-enum ThemeMode: String, CaseIterable, Identifiable {
-    case system, light, dark
-    var id: String { rawValue }
-
-    var colorScheme: ColorScheme? {
-        switch self {
-        case .system: return nil
-        case .light: return .light
-        case .dark: return .dark
-        }
-    }
-
-    var title: String { L("theme.\(rawValue)") }
-}
-
 /// Способ замера пинга. ICMP на iOS обычному приложению недоступен (нет сырых сокетов),
 /// поэтому, в отличие от Android, здесь его нет.
 enum PingMethod: String, CaseIterable, Identifiable {
@@ -46,10 +31,9 @@ final class AppSettings: ObservableObject {
     static let shared = AppSettings()
     private let defaults = UserDefaults.standard
 
-    @Published var themeMode: ThemeMode { didSet { defaults.set(themeMode.rawValue, forKey: "theme") } }
     /// Выбранная палитра (см. DesignSystem/Palettes.swift); по умолчанию «Шалфей» из макета 9a.
     @Published var languageCode: String = AppLanguage.code.hasPrefix("ru") ? "ru" : "en" { didSet { AppLanguage.override = languageCode } }
-    @Published var paletteId: String { didSet { defaults.set(paletteId, forKey: "palette.id"); Palettes.currentId = paletteId } }
+    let paletteId: String
     @Published var haptics: Bool { didSet { defaults.set(haptics, forKey: "haptics") } }
     @Published var pingMethod: PingMethod { didSet { defaults.set(pingMethod.rawValue, forKey: "ping.method") } }
     @Published var pingURL: String { didSet { defaults.set(pingURL, forKey: "ping.url") } }
@@ -68,7 +52,6 @@ final class AppSettings: ObservableObject {
     @Published var preferredNodeId: String? { didSet { defaults.set(preferredNodeId, forKey: "vpn.preferredNode") } }
 
     init() {
-        themeMode = ThemeMode(rawValue: defaults.string(forKey: "theme") ?? "") ?? .system
         haptics = defaults.object(forKey: "haptics") as? Bool ?? true
         pingMethod = PingMethod(rawValue: defaults.string(forKey: "ping.method") ?? "") ?? .proxyGet
         pingURL = defaults.string(forKey: "ping.url") ?? AppConstants.defaultPingURL
@@ -83,7 +66,7 @@ final class AppSettings: ObservableObject {
         blockAds = TunnelSettings.blockAds
         logLevel = TunnelSettings.logLevel
         privacyAccepted = defaults.bool(forKey: "privacy.accepted")
-        let savedPalette = Palettes.byId(defaults.string(forKey: "palette.id")).id
+        let savedPalette = Palettes.byId(nil).id
         paletteId = savedPalette
         Palettes.currentId = savedPalette
         preferredNodeId = defaults.string(forKey: "vpn.preferredNode")

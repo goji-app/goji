@@ -17,7 +17,7 @@ struct GojiVPNApp: App {
                 .environmentObject(VPNController.shared)
                 .environmentObject(PingService.shared)
                 .environmentObject(NetworkMonitor.shared)
-                .preferredColorScheme(settings.themeMode.colorScheme)
+                .preferredColorScheme(.dark)
                 .tint(GojiColor.teal)
                 .onOpenURL { model.handle(url: $0) }
         }

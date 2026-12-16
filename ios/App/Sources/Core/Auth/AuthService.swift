@@ -23,7 +23,7 @@ final class AuthService {
     func verify(email: String, code: String) async throws {
         let body = try JSONEncoder().encode(VerifyOtpRequest(email: email, code: code))
         let (_, response) = try await api.send(method: "POST", path: "api/auth/email/verify-otp", body: body)
-        guard let token = APIClient.cookie("rw_session_token", in: response) else {
+        guard let token = APIClient.sessionCookie(in: response) else {
             throw APIError.missingSessionCookie
         }
         if let refresh = APIClient.cookie("rw_refresh_token", in: response) { tokens.refreshToken = refresh }
