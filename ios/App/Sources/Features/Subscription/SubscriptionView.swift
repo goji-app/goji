@@ -4,6 +4,8 @@ import CoreImage.CIFilterBuiltins
 @MainActor
 final class AccountViewModel: ObservableObject {
     @Published var devices: [DeviceInfo] = []
+    @Published var loadedDeviceID: Int64?
+    private var request = UUID()
     @Published var devicesError: String?
     @Published var referrals: ReferralsResponse?
     @Published var loading = false
@@ -11,17 +13,29 @@ final class AccountViewModel: ObservableObject {
     private let api = APIClient.shared
 
     func load(subscriptionId: Int64?) async {
+        let current = UUID()
+        request = current
+        if loadedDeviceID != subscriptionId {
+            devices = []
+            loadedDeviceID = nil
+            devicesError = nil
+        }
         guard !DemoMode.isEnabled else {
+            loadedDeviceID = subscriptionId
             devices = DemoMode.devices
             return
         }
         loading = true
-        defer { loading = false }
+        defer { if request == current { loading = false } }
         if let id = subscriptionId {
             do {
-                devices = try await api.get("api/subscriptions/\(id)/devices")
+                let result: [DeviceInfo] = try await api.get("api/subscriptions/\(id)/devices")
+                guard current == request else { return }
+                devices = result
+                loadedDeviceID = id
                 devicesError = nil
             } catch {
+                guard current == request else { return }
                 devicesError = error.localizedDescription
             }
         }
@@ -48,6 +62,7 @@ struct SubscriptionView: View {
     @State private var renaming: DeviceInfo?
     @State private var newName = ""
     @State private var deleting: DeviceInfo?
+    @AppStorage("orbit.private") private var masked = false
     @State private var showTransfer = false
     @State private var showSupport = false
 
@@ -59,10 +74,13 @@ struct SubscriptionView: View {
             newsSection
             SectionHeader(title: L("sub.more"))
             VStack(spacing: 10) {
+                TVPairing()
+                if !masked {
                 Button { showTransfer = true } label: {
                     RowLabel(icon: "qrcode", title: L("transfer.title"), subtitle: L("transfer.subtitle"))
                 }
                 .buttonStyle(.plain)
+                }
                 NavigationLink { SupportListView() } label: {
                     RowLabel(icon: "bubble.left.and.bubble.right", title: L("support.title"), subtitle: L("sub.support_text"), tint: GojiColor.terracotta)
                 }
@@ -172,13 +190,15 @@ struct SubscriptionView: View {
         let atLimit = limit > 0 && account.devices.count >= limit
         return VStack(alignment: .leading, spacing: 8) {
             SectionHeader(title: L("devices.title"), trailing: AnyView(
-                Text(L("devices.count", account.devices.count, limit))
+                Text(account.loadedDeviceID == sub.id ? (limit > 0 ? L("devices.count", account.devices.count, limit) : String(account.devices.count)) : (account.devicesError == nil ? "…" : "—"))
                     .font(GojiFont.manrope(12, atLimit ? .semibold : .medium, relativeTo: .caption))
                     .foregroundStyle(atLimit ? GojiColor.warning : GojiColor.textSecondary)
             ))
             VStack(spacing: 0) {
                 if let error = account.devicesError, account.devices.isEmpty {
                     Text(error).font(GojiFont.caption()).foregroundStyle(GojiColor.danger).padding(.vertical, 8)
+                } else if account.loadedDeviceID != sub.id {
+                    ProgressView().padding(.vertical, 8)
                 } else if account.devices.isEmpty {
                     Text(L("devices.empty")).font(GojiFont.caption()).foregroundStyle(GojiColor.textSecondary).padding(.vertical, 8)
                 }
@@ -323,10 +343,13 @@ struct SubscriptionView: View {
 
     @ViewBuilder
     private var newsSection: some View {
+        if store.newsFailed {
+            Button("Обновить новости") { Task { await store.refreshNews() } }
+        }
         if !store.broadcasts.isEmpty {
             SectionHeader(title: L("news.title"))
             VStack(spacing: 10) {
-                ForEach(store.broadcasts.prefix(5)) { item in
+                ForEach(store.broadcasts) { item in
                     NewsCard(item: item)
                 }
             }
@@ -338,9 +361,15 @@ struct SubscriptionView: View {
 /// ряд, остаток текста усечён до двух строк. «Ещё» разворачивает прежний полный вид.
 /// Отдельного поля «заголовок» у рассылки нет — заголовком служит первая строка текста.
 struct NewsCard: View {
+    @EnvironmentObject private var store: SubscriptionStore
     let item: Broadcast
     @State private var expanded = false
     @Environment(\.openURL) private var openURL
+
+    private func openNews() {
+        withAnimation { expanded.toggle() }
+        if expanded { store.markRead(item.id) }
+    }
 
     private var lines: [String] {
         RichText.plain(item.content).components(separatedBy: .newlines).filter { !$0.isEmpty }
@@ -352,11 +381,11 @@ struct NewsCard: View {
                 if expanded {
                     fullText
                 } else {
-                    compactRow
+                    compactRow.contentShape(Rectangle()).onTapGesture { openNews() }
                 }
-                if lines.count > 1 {
+                if !lines.isEmpty || !item.buttons.isEmpty {
                     Button(expanded ? L("news.collapse") : L("news.read_more")) {
-                        withAnimation { expanded.toggle() }
+                        openNews()
                     }
                     .font(GojiFont.manrope(12, .bold))
                     .foregroundStyle(GojiColor.tealDeep)
@@ -379,6 +408,9 @@ struct NewsCard: View {
     private var compactRow: some View {
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if store.unreadNews.contains(item.id) {
+                    Circle().fill(GojiColor.teal).frame(width: 7, height: 7)
+                }
                 Text(lines.first ?? "")
                     .font(GojiFont.manrope(13, .semibold))
                     .foregroundStyle(GojiColor.textPrimary)

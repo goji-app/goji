@@ -73,6 +73,8 @@ struct ToastView: View {
 /// перенесённая с Android панель Material 3: без системного вида, возврата наверх повторным
 /// нажатием на вкладку и крупного шрифта.
 struct MainTabView: View {
+    @EnvironmentObject private var store: SubscriptionStore
+    @Environment(\.scenePhase) private var phase
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
@@ -93,11 +95,19 @@ struct MainTabView: View {
                 .tag(AppModel.Tab.servers)
             NavigationStack { SubscriptionView() }
                 .tabItem { Label(L("tab.subscription"), systemImage: "ticket") }
+                .badge(store.unreadNews.isEmpty ? nil : Text("+\(store.unreadNews.count)"))
                 .tag(AppModel.Tab.subscription)
             NavigationStack { SettingsView() }
                 .tabItem { Label(L("tab.settings"), systemImage: "gearshape") }
                 .tag(AppModel.Tab.settings)
         }
         .tint(GojiColor.tealDeep)
+        .task(id: phase) {
+            guard phase == .active else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 120_000_000_000) } catch { return }
+                await store.refreshNews()
+            }
+        }
     }
 }

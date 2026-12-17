@@ -95,6 +95,7 @@ struct AutoConnectView: View {
 struct BypassDomainsView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var vpn: VPNController
+    @State private var route = ""
     @State private var input = ""
     @State private var error: String?
 
@@ -119,6 +120,27 @@ struct BypassDomainsView: View {
                     if let error {
                         Text(error).font(GojiFont.caption()).foregroundStyle(GojiColor.danger)
                     }
+                    Button("Проверить маршрут сайта") {
+                        guard let domain = AppSettings.normalizeDomain(input) else {
+                            route = L("bypass.error.invalid")
+                            return
+                        }
+                        let direct = settings.bypassDomains.contains { domain == $0 || domain.hasSuffix("." + $0) }
+                        route = direct ? "По списку исключений — напрямую" : "Нет в исключениях. По одному домену маршрут не определён."
+                        if vpn.phase != .connected { route += " VPN выключен." }
+                        else if !direct {
+                            Task { @MainActor in
+                                let response = await vpn.send(["type": TunnelMessage.status.rawValue, "routeDomain": domain])
+                                guard vpn.phase == .connected, AppSettings.normalizeDomain(input) == domain,
+                                      let result = response?["route"] as? String, !result.isEmpty else { return }
+                                route = "По доменному правилу профиля — \(result). Итог может зависеть от IP и приложения."
+                            }
+                        }
+                    }
+                    .onChange(of: input) { _ in route = "" }
+                    .onChange(of: settings.bypassDomains) { _ in route = "" }
+                    .onChange(of: vpn.phase) { _ in route = "" }
+                    if !route.isEmpty { Text(route).font(GojiFont.caption()) }
                     if settings.bypassDomains.isEmpty {
                         Text(L("bypass.empty")).font(GojiFont.caption()).foregroundStyle(GojiColor.textSecondary)
                     }
@@ -197,6 +219,7 @@ struct PingSettingsView: View {
 // MARK: - Проверка утечек
 
 struct LeakCheckView: View {
+    @AppStorage("orbit.private") private var masked = false
     @State private var report: LeakChecker.Report?
     @State private var checking = false
 
@@ -224,9 +247,9 @@ struct LeakCheckView: View {
                 GlassCard {
                     VStack(alignment: .leading, spacing: 10) {
                         verdict(report.verdict)
-                        if let vpnIP = report.vpnIP { row(L("leak.vpn_ip"), vpnIP) }
-                        if let real = report.realIP { row(L("leak.real_ip"), real) }
-                        if let dns = report.dns { row(L("leak.dns"), dns) }
+                        if !masked, let vpnIP = report.vpnIP { row(L("leak.vpn_ip"), vpnIP) }
+                        if !masked, let real = report.realIP { row(L("leak.real_ip"), real) }
+                        if !masked, let dns = report.dns { row(L("leak.dns"), dns) }
                         if report.ipLeak { Text(L("leak.ip_leak")).font(GojiFont.caption()).foregroundStyle(GojiColor.danger) }
                         if report.dnsLeak { Text(L("leak.dns_leak")).font(GojiFont.caption()).foregroundStyle(GojiColor.danger) }
                     }
@@ -334,6 +357,7 @@ struct LogsView: View {
 // MARK: - О программе
 
 struct AboutView: View {
+    @AppStorage("orbit.private") private var masked = false
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var store: SubscriptionStore
     @State private var xrayVersion = "…"
@@ -345,8 +369,8 @@ struct AboutView: View {
                     item(L("about.version"), "\(AppConstants.appVersion) (\(AppConstants.buildNumber))")
                     item(L("about.xray"), xrayVersion)
                     // ID подписки нужен поддержке — раньше висел внизу экрана «Подписка».
-                    if let uuid = store.clientUUID { item(L("about.subscription_id"), uuid) }
-                    item(L("about.device_code"), DeviceID.hwid)
+                    if !masked, let uuid = store.clientUUID { item(L("about.subscription_id"), uuid) }
+                    if !masked { item(L("about.device_code"), DeviceID.hwid) }
                     item(L("about.device"), "\(DeviceModel.identifier) · iOS \(UIDevice.current.systemVersion)")
                 }
             }

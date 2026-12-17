@@ -137,6 +137,21 @@ struct Broadcast: Codable, Equatable, Identifiable {
     }
 }
 
+extension Broadcast {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let string = try? c.decode(String.self, forKey: .id) {
+            id = string
+        } else {
+            id = String(try c.decode(Int64.self, forKey: .id))
+        }
+        content = try c.decode(String.self, forKey: .content)
+        createdAt = try? c.decode(String.self, forKey: .createdAt)
+        buttonsUpper = try? c.decode([BroadcastButton].self, forKey: .buttonsUpper)
+        buttonsLower = try? c.decode([BroadcastButton].self, forKey: .buttonsLower)
+    }
+}
+
 // MARK: - Рефералы
 
 struct ReferralsResponse: Decodable {
