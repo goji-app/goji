@@ -5,6 +5,7 @@ struct SettingsView: View {
     @EnvironmentObject private var settings: AppSettings
     @EnvironmentObject private var vpn: VPNController
     @Environment(\.openURL) private var openURL
+    @AppStorage("orbit.private") private var masked = false
     @State private var confirmLogout = false
 
     var body: some View {
@@ -46,6 +47,10 @@ struct SettingsView: View {
 
             SectionHeader(title: L("settings.servers_check"))
             card {
+                NavigationLink { OrbitToolsView() } label: {
+                    RowLabel(icon: "lock.shield", title: "Безопасность и диагностика", subtitle: "Проверка VPN, приватность и вход")
+                }
+                divider
                 NavigationLink { PingSettingsView() } label: {
                     RowLabel(icon: "speedometer", title: L("ping.title"), value: settings.pingMethod.title)
                 }
@@ -81,9 +86,10 @@ struct SettingsView: View {
                     RowLabel(icon: "questionmark.circle", title: L("faq.title"))
                 }
                 divider
-                NavigationLink { LogsView() } label: {
+                if !masked { NavigationLink { LogsView() } label: {
                     RowLabel(icon: "doc.text.magnifyingglass", title: L("logs.title"), value: settings.logLevel == .none ? L("log.level.none") : nil)
                 }
+            }
             }
 
             SectionHeader(title: L("settings.about"))

@@ -258,12 +258,12 @@ struct ConnectView: View {
         let wide = size.width > size.height
         let diameter = min(144, min(size.width*0.33,size.height*(wide ? 0.205 : 0.18)))
         return ZStack {
-            Image(wide ? "PolarisDesktop" : "PolarisPhone").resizable()
+            SeasonBackdrop(wide: wide, moving: polarMoving)
                 .frame(width:size.width,height:size.height)
                 .saturation(homeState == 2 ? 1 : 0.3)
                 .brightness(homeState == 0 ? -0.16 : 0)
                 .accessibilityHidden(true)
-            PolarisSky(moving:polarMoving,salvo:fireworks,wide:wide)
+            PolarisSky(moving:polarMoving,salvo:fireworks)
             Button {
                 let timestamp = Date()
                 fireworks = timestamp
@@ -865,13 +865,6 @@ final class QualityProbe: ObservableObject {
 
     private var task: Task<Void, Never>?
     private var samples: [Int] = []
-    private let session: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 5
-        config.httpMaximumConnectionsPerHost = 1
-        return URLSession(configuration: config)
-    }()
-
     func setActive(_ active: Bool) {
         if DemoMode.isEnabled {
             if active && score == nil { score = 92; pingMs = 48; lossPct = 0 }
@@ -908,21 +901,13 @@ final class QualityProbe: ObservableObject {
     }
 
     private func probeOnce() async -> Int {
-        guard let url = URL(string: AppSettings.shared.pingURL) else { return -1 }
-        let start = Date()
-        do {
-            let (_, response) = try await session.data(from: url)
-            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            return (200..<400).contains(code) ? Int(Date().timeIntervalSince(start) * 1000) : -1
-        } catch {
-            return -1
-        }
+        await OrbitTrace.probe()
     }
 
     private func publish() {
         let ok = samples.filter { $0 >= 0 }.sorted()
         let loss = (samples.count - ok.count) * 100 / max(samples.count, 1)
-        let rtt = ok.isEmpty ? nil : ok[ok.count / 2]
+        let rtt = ok.isEmpty || samples.last == -1 ? nil : ok[ok.count / 2]
         lossPct = loss
         pingMs = rtt
         score = Self.score(rtt: rtt, lossPct: loss)

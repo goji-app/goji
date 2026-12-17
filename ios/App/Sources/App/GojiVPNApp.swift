@@ -10,7 +10,7 @@ struct GojiVPNApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
+            OrbitGate()
                 .environmentObject(model)
                 .environmentObject(settings)
                 .environmentObject(SubscriptionStore.shared)

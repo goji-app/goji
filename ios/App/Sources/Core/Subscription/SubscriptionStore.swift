@@ -30,6 +30,44 @@ final class SubscriptionStore: ObservableObject {
     @Published private(set) var nodes: [VPNNode] = []
     @Published private(set) var selectedId: String?
     @Published private(set) var broadcasts: [Broadcast] = []
+    @Published private(set) var unreadNews = Set<String>()
+    @Published private(set) var newsFailed = false
+    private let readKey = "orbit.readBroadcasts"
+    private var session = UUID()
+    private var fetchingNews = false
+
+    func markRead(_ id: String) {
+        guard unreadNews.remove(id) != nil else { return }
+        let defaults = UserDefaults.standard
+        var read = Set(defaults.stringArray(forKey: readKey) ?? [])
+        read.insert(id)
+        defaults.set(Array(read), forKey: readKey)
+    }
+
+    func refreshNews() async {
+        guard !DemoMode.isEnabled, AuthService.shared.isLoggedIn, !fetchingNews else { return }
+        let current = session
+        fetchingNews = true
+        defer { if current == session { fetchingNews = false } }
+        do {
+            let response: [Broadcast] = try await api.get("api/broadcasts/completed")
+            guard session == current, !Task.isCancelled else { return }
+            var ids = Set<String>()
+            let list = response.filter { ids.insert($0.id).inserted }
+                .sorted { ($0.createdAt ?? "") > ($1.createdAt ?? "") }
+            let defaults = UserDefaults.standard
+            if defaults.array(forKey: readKey) == nil {
+                defaults.set(Array(ids), forKey: readKey)
+            }
+            unreadNews = ids.subtracting(defaults.stringArray(forKey: readKey) ?? [])
+            NotificationScheduler.broadcastsUpdated(old: broadcasts, new: list)
+            broadcasts = list
+            newsFailed = false
+        } catch {
+            if current == session && !Task.isCancelled { newsFailed = true }
+        }
+    }
+
     @Published private(set) var isRefreshing = false
     @Published private(set) var lastRefreshFailed = false
     /// true, если хоть раз за сессию пришёл ответ /api/subscriptions (для «нет подписки»).
@@ -75,34 +113,40 @@ final class SubscriptionStore: ObservableObject {
         isRefreshing = true
         defer { isRefreshing = false }
 
+        let currentSession = session
+        var loaded = false
         var active: SubscriptionInfo?
         do {
             let response: SubscriptionsResponse = try await api.get("api/subscriptions")
             let list = response.subscriptions ?? []
-            // Основная — но только среди подписок со ссылкой на серверы: с 2026-10-19 в списке
-            // бывает подписка без тарифа и ссылки, она не должна вытеснить рабочую.
-            let withLink = list.filter { !($0.subscriptionLink ?? "").isEmpty }
-            active = withLink.first { $0.isPrimary == true } ?? withLink.first { $0.isActive == true }
-                ?? withLink.first ?? list.first
-            subscriptionLoaded = true
+            // Основная подписка иногда уже истекла, хотя у клиента есть вторая активная.
+            let withLink = list.filter {
+                !($0.subscriptionLink ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            let available = withLink.filter { $0.isActive == true }
+            active = available.first { $0.isPrimary == true } ?? available.first
+                ?? withLink.first { $0.isPrimary == true } ?? withLink.first ?? list.first
+            loaded = true
             // С бэкенда 7.1.0 список не отдаёт traffic — дозапрашиваем подробную запись.
             if let current = active, current.traffic == nil {
-                if let detail: SubscriptionInfo = try? await api.get("api/subscriptions/\(current.id)") {
+                if let detail: SubscriptionInfo = try? await api.get("api/subscriptions/\(current.id)"),
+                   detail.id == current.id,
+                   (current.subscriptionLink ?? "").isEmpty ||
+                   !(detail.subscriptionLink ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     active = detail
                 }
             }
         } catch {
             AppLog.e(.subscription, "getSubscriptions", error)
         }
+        guard session == currentSession else { return false }
+        if loaded { subscriptionLoaded = true }
         if let active {
             NotificationScheduler.subscriptionUpdated(old: subscription, new: active)
         }
-        if subscriptionLoaded { subscription = active }
-
-        if let list: [Broadcast] = try? await api.get("api/broadcasts/completed") {
-            NotificationScheduler.broadcastsUpdated(old: broadcasts, new: list)
-            broadcasts = list
-        }
+        if loaded { subscription = active }
+        await refreshNews()
+        guard session == currentSession else { return false }
 
         // кабинет и сервер подписки — независимые хосты: если шоп недоступен, всё равно
         // пробуем обновить серверы по последней известной ссылке.
@@ -113,6 +157,7 @@ final class SubscriptionStore: ObservableObject {
             return subscriptionLoaded
         }
         let fetched = await fetchNodes(link)
+        guard session == currentSession else { return false }
         // Пустой ответ = «не удалось получить», а не «серверов больше нет» — не затираем.
         if !fetched.isEmpty {
             nodes = fetched
@@ -140,6 +185,11 @@ final class SubscriptionStore: ObservableObject {
         subscription = nil
         nodes = []
         selectedId = nil
+        session = UUID()
+        fetchingNews = false
+        unreadNews = []
+        newsFailed = false
+        UserDefaults.standard.removeObject(forKey: readKey)
         broadcasts = []
         cachedLink = nil
         subscriptionLoaded = false
