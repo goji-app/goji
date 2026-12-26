@@ -34,8 +34,8 @@ jobs:
           cd build
           mkdir -p Payload
           ditto Build/Products/Release-iphoneos/GramDrive.app Payload/GramDrive.app
-          lipo -verify_arch arm64 Payload/GramDrive.app/GramDrive
-          test "$(plutil -extract DTPlatformName raw Payload/GramDrive.app/Info.plist)" = iphoneos
+          lipo Payload/GramDrive.app/GramDrive -verify_arch arm64
+          test "$(plutil -extract CFBundleSupportedPlatforms.0 raw Payload/GramDrive.app/Info.plist)" = iPhoneOS
           ditto -c -k --keepParent Payload GramDrive-unsigned.ipa
           unzip -tq GramDrive-unsigned.ipa
       - uses: actions/upload-artifact@v4
