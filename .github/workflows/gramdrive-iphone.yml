@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   iphone:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 25
     defaults:
       run:
@@ -45,3 +45,13 @@ jobs:
           compression-level: 0
           retention-days: 7
           if-no-files-found: error
+
+      - name: Capture iPhone screens
+        run: bash screenshots.sh
+        timeout-minutes: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: GramDrive-previews
+          path: gramdrive/ios/build/previews/*.png
+          retention-days: 7

@@ -50,6 +50,11 @@ private enum Panel: String, Identifiable {
 struct Home: View {
     @ObservedObject var client: TDClient
     @StateObject private var backup = AlbumBackup()
+    #if targetEnvironment(simulator)
+    private let preview = UserDefaults.standard.object(forKey: "previewTab") as? Int ?? -1
+    #else
+    private let preview = -1
+    #endif
     @State private var selection = 0
     @State private var panel: Panel?
     @State private var cloudSearch = true
@@ -61,7 +66,7 @@ struct Home: View {
 
     var body: some View {
         Group {
-            if welcomed {
+            if welcomed || preview >= 0 {
                 TabView(selection: $selection) {
                     page(0) {
                         DeviceGallery { url, album in
@@ -84,6 +89,7 @@ struct Home: View {
                     page(2) { collections }
                     page(3) { LocalFiles() }
                 }
+                .onAppear { if tabs.indices.contains(preview) { selection = preview } }
                 .safeAreaInset(edge: .bottom, spacing: 0) { dock }
                 .sheet(item: $panel) { item in
                     NavigationStack {
