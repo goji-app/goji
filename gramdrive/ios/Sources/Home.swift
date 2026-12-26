@@ -94,8 +94,10 @@ struct Home: View {
                             case .cloud:
                                 if ready { CloudMedia(client: client) } else { SignIn(client: client) }
                             case .settings: settings
-                            case .favorites: LocalFiles(start: "favorites")
-                            case .trash: LocalFiles(start: "trash")
+                            case .favorites:
+                                if ready { CloudCollection(client: client, section: "favorites") } else { LocalFiles(start: "favorites") }
+                            case .trash:
+                                if ready { CloudCollection(client: client, section: "trash") } else { LocalFiles(start: "trash") }
                             case .backup: BackupSettings(model: backup, client: client)
                             }
                         }.toolbar {

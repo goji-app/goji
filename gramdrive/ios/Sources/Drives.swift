@@ -54,7 +54,11 @@ private struct DriveEntry: Identifiable {
     let thumbnail: Int64
     let mini: Data?
 
-    init?(_ message: TDObject) {
+    let fileKey: String
+    let favorite: Bool
+    let trashed: Int64
+
+    init?(_ message: TDObject, trash: Bool = false) {
         let content = message.obj("content")
         guard message.flag("can_be_saved"), !content.flag("is_secret"),
               message.obj("sending_state").isEmpty, message.obj("self_destruct_type").isEmpty else { return nil }
@@ -64,9 +68,13 @@ private struct DriveEntry: Identifiable {
         if caption.hasPrefix("td1:") {
             guard let metadata = (try? JSONSerialization.jsonObject(with: Data(caption.dropFirst(4).utf8))) as? TDObject,
                   !metadata.flag("hd"), !metadata.flag("ar"), !metadata.flag("e"),
-                  metadata.num("tr") == 0, metadata.num("pc") <= 1 else { return nil }
+                  metadata.num("pc") <= 1 else { return nil }
             manifest = metadata
         }
+        fileKey = manifest.str("id")
+        favorite = manifest.flag("fv")
+        trashed = manifest.num("tr")
+        guard (trashed > 0) == trash else { return nil }
         id = message.num("id")
         let file: TDObject
         switch content.str("@type") {
@@ -257,7 +265,7 @@ private struct DriveEntry: Identifiable {
 
     func uploadPhoto(_ url: URL, album: String) async throws {
         let chat = Int64(UserDefaults.standard.integer(forKey: driveKey))
-        guard chat != 0 else { throw DriveFailure("Сначала выберите диск во вкладке «Диски».") }
+        guard chat != 0 else { throw DriveFailure("Сначала выберите диск в «Коллекциях».") }
         let video = UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) == true
         let target = album.isEmpty && video ? "Видео" : albumTopic(album)
         try await sendDriveFile(url, chat: chat, album: target)
@@ -486,6 +494,11 @@ private struct DriveFiles: View {
                     }.padding(.vertical, 5)
                 }
                 .disabled(!operation.isEmpty)
+                .contextMenu {
+                    if !drive.legacy {
+                        CloudActions(client:client, chat:drive.id, file:file, error:$error) { await load() }
+                    }
+                }
             }
             if cursor != 0 {
                 Button("Показать ещё") { Task { await load(older: true) } }.disabled(!operation.isEmpty)
@@ -527,7 +540,7 @@ private struct DriveFiles: View {
             let next = messages.last?.num("id") ?? 0
             cursor = next == from ? 0 : next
             var ids = older ? Set(files.map(\.id)) : Set<Int64>()
-            let page = messages.compactMap(DriveEntry.init).filter { ids.insert($0.id).inserted }
+            let page = messages.compactMap { DriveEntry($0) }.filter { ids.insert($0.id).inserted }
             files = older ? files + page : page
         } catch { self.error = error.localizedDescription }
     }
@@ -567,10 +580,27 @@ struct DriveSearch: View {
     var body: some View { CloudBrowser(client: client, media: false) }
 }
 
+struct CloudCollection: View {
+    let client: TDClient
+    let section: String
+    @State private var remote = false
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("Хранилище", selection: $remote) {
+                Text("На iPhone").tag(false)
+                Text("Telegram").tag(true)
+            }.pickerStyle(.segmented).padding(.horizontal)
+            if remote { CloudBrowser(client:client, media:false, section:section) }
+            else { LocalFiles(start:section) }
+        }
+    }
+}
+
 private struct CloudBrowser: View {
     let client: TDClient
     let media: Bool
     var initial: Drive? = nil
+    var section: String = ""
     @AppStorage(driveKey) private var selected = 0
     @State private var choices: [Drive] = []
     @State private var chat: Int64 = 0
@@ -621,7 +651,7 @@ private struct CloudBrowser: View {
                 }
             }.padding()
         }
-        .navigationTitle(media ? "В облаке" : "Поиск")
+        .navigationTitle(section == "trash" ? "Корзина" : section == "favorites" ? "Избранное" : media ? "В облаке" : "Поиск")
         .searchable(text: $query, prompt: "Поиск по диску")
         .quickLookPreview($preview)
         .task(id: selected) { await discover() }
@@ -641,6 +671,7 @@ private struct CloudBrowser: View {
                     Button { Task { await open(file) } } label: {
                         CloudTile(client: client, file: file)
                     }.buttonStyle(.plain).accessibilityLabel(file.name)
+                    .contextMenu { actions(file) }
                 }
             }
         } else {
@@ -657,10 +688,22 @@ private struct CloudBrowser: View {
                             Spacer()
                             Image(systemName: "arrow.down.circle")
                         }
+                    }.contextMenu { actions(file) }
+                    if file.trashed > 0 {
+                        let expiry = Date(timeIntervalSince1970: Double(file.trashed) / 1000 + 30 * 86400)
+                        Text("До истечения 30 дней: " + String(max(0,Int(ceil(expiry.timeIntervalSinceNow / 86400)))))
+                            .font(.caption).foregroundStyle(.secondary)
+                        actions(file)
                     }
                     Divider()
                 }
             }
+        }
+    }
+
+    @ViewBuilder private func actions(_ file: DriveEntry) -> some View {
+        if choices.first(where: { $0.id == chat })?.legacy == false {
+            CloudActions(client: client, chat: chat, file: file, error: $error) { await load() }
         }
     }
 
@@ -705,7 +748,8 @@ private struct CloudBrowser: View {
             let next = searching ? result.num("next_from_message_id") : (page.last?.num("id") ?? 0)
             cursor = next == cursor ? 0 : next
             var seen = Set(entries.map(\.id))
-            for file in page.compactMap(DriveEntry.init) {
+            for file in page.compactMap({ DriveEntry($0, trash: section == "trash") }) {
+                if section == "favorites" && !file.favorite { continue }
                 if media && !["photo", "film"].contains(file.symbol) { continue }
                 if seen.insert(file.id).inserted { entries.append(file) }
             }
@@ -750,5 +794,50 @@ private struct CloudTile: View {
                       !Task.isCancelled, let thumbnail = UIImage(contentsOfFile: url.path) else { return }
                 image = thumbnail
             }
+    }
+}
+
+private struct CloudActions: View {
+    let client: TDClient
+    let chat: Int64
+    let file: DriveEntry
+    @Binding var error: String
+    let refresh: @MainActor () async -> Void
+
+    var body: some View {
+        if !file.fileKey.isEmpty {
+            if file.trashed > 0 {
+                Button("Восстановить", systemImage: "arrow.uturn.backward") { update("tr") }
+            } else {
+                Button(file.favorite ? "Убрать из избранного" : "В избранное", systemImage:"star") { update("fv") }
+                Button("В корзину", systemImage:"trash", role:.destructive) { update("tr") }
+            }
+        }
+    }
+
+    private func update(_ field: String) {
+        Task { @MainActor in
+            do {
+                guard try await client.driveInfo(chat, writing:true) != nil else { throw DriveFailure("Нет доступа к диску.") }
+                let msg = try await client.call(["@type":"getMessage", "chat_id":chat, "message_id":file.id])
+                let content = msg.obj("content")
+                let caption = content.obj("caption")
+                guard let fresh = DriveEntry(msg, trash:file.trashed > 0), fresh.fileKey == file.fileKey,
+                      fresh.trashed == file.trashed, fresh.favorite == file.favorite,
+                      var data = try JSONSerialization.jsonObject(with: Data(caption.str("text").dropFirst(4).utf8)) as? TDObject
+                else { throw DriveFailure("Файл изменился. Обновите список.") }
+                let now = Int64(Date().timeIntervalSince1970 * 1000)
+                if field == "fv" { data["fv"] = !file.favorite }
+                else if file.trashed > 0 { data.removeValue(forKey:"tr") }
+                else { data["tr"] = now }
+                data["mt"] = now
+                let encoded = try JSONSerialization.data(withJSONObject:data,options:.withoutEscapingSlashes)
+                let text = "td1:" + String(decoding:encoded,as:UTF8.self)
+                _ = try await client.call(["@type":"editMessageCaption","chat_id":chat,"message_id":file.id,
+                    "caption":["@type":"formattedText","text":text],
+                    "show_caption_above_media":content.flag("show_caption_above_media")])
+                await refresh()
+            } catch { self.error = error.localizedDescription }
+        }
     }
 }
