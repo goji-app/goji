@@ -5,11 +5,13 @@ import UniformTypeIdentifiers
 
 private struct LocalItem: Identifiable, Codable, Hashable {
     let id: UUID
-    let name: String
-    let parent: UUID?
+    var name: String
+    var parent: UUID?
     let isFolder: Bool
     var favorite = false
     var deletedAt: Date?
+    var addedAt: Date?
+    var bytes: Int?
 
     var expiresAt: Date? { deletedAt?.addingTimeInterval(30 * 86_400) }
     var symbol: String {
@@ -25,10 +27,33 @@ private struct LocalItem: Identifiable, Codable, Hashable {
     }
 }
 
+private enum LocalOrder: String, CaseIterable {
+    case name = "Название"
+    case date = "Дата добавления"
+    case size = "Размер"
+}
+
 private enum LocalDestination: Hashable {
     case folder(UUID)
     case favorites
     case trash
+    case search
+}
+
+private enum LocalCategory: String, CaseIterable {
+    case all = "Все", photos = "Фото", videos = "Видео", audio = "Аудио", documents = "Документы", archives = "Архивы", folders = "Папки"
+
+    func matches(_ item: LocalItem) -> Bool {
+        if self == .all { return true }
+        switch item.symbol {
+        case "photo.fill": return self == .photos
+        case "film.fill": return self == .videos
+        case "music.note": return self == .audio
+        case "folder.fill": return self == .folders
+        case "archivebox.fill": return self == .archives
+        default: return self == .documents
+        }
+    }
 }
 
 private enum LocalLibraryError: LocalizedError {
@@ -44,6 +69,7 @@ private enum LocalLibraryError: LocalizedError {
 
 @MainActor
 private final class LocalLibrary: ObservableObject {
+    static let shared = LocalLibrary()
     @Published private(set) var items: [UUID: LocalItem] = [:]
     @Published private(set) var ready = false
     @Published private(set) var importing = false
@@ -94,7 +120,7 @@ private final class LocalLibrary: ObservableObject {
         return true
     }
 
-    func contents(_ destination: LocalDestination?, query: String) -> [LocalItem] {
+    func contents(_ destination: LocalDestination?, query: String, order: LocalOrder = .name, descending: Bool = false) -> [LocalItem] {
         let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let matches = items.values.filter { item in
             if !search.isEmpty && !item.name.localizedStandardContains(search) { return false }
@@ -102,19 +128,26 @@ private final class LocalLibrary: ObservableObject {
             guard isVisible(item) else { return false }
             switch destination {
             case .favorites: return item.favorite
+            case .search: return true
             case .folder(let id): return item.parent == id
             case nil: return !search.isEmpty || item.parent == nil
             case .trash: return false
             }
         }
-        return matches.sorted { a, b in
-            if let first = a.deletedAt, let second = b.deletedAt { return first > second }
-            if a.isFolder != b.isFolder { return a.isFolder }
+        return matches.sorted { first, second in
+            let a = descending ? second : first
+            let b = descending ? first : second
+            if let left = first.deletedAt, let right = second.deletedAt { return left > right }
+            if first.isFolder != second.isFolder { return first.isFolder }
+            if order == .date, a.addedAt != b.addedAt {
+                return (a.addedAt ?? .distantPast) < (b.addedAt ?? .distantPast)
+            }
+            if order == .size, a.bytes != b.bytes { return (a.bytes ?? -1) < (b.bytes ?? -1) }
             return a.name.localizedStandardCompare(b.name) == .orderedAscending
         }
     }
 
-    private func validate(_ name: String, parent: UUID?) throws {
+    private func validate(_ name: String, parent: UUID?, excluding: UUID? = nil) throws {
         guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains(":") else {
             throw LocalLibraryError.invalidName
         }
@@ -124,7 +157,7 @@ private final class LocalLibrary: ObservableObject {
             }
         }
         if items.values.contains(where: {
-            $0.parent == parent && $0.deletedAt == nil && $0.name.caseInsensitiveCompare(name) == .orderedSame
+            $0.id != excluding && $0.parent == parent && $0.deletedAt == nil && $0.name.caseInsensitiveCompare(name) == .orderedSame
         }) { throw LocalLibraryError.duplicate }
     }
 
@@ -132,7 +165,7 @@ private final class LocalLibrary: ObservableObject {
         do {
             let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
             try validate(clean, parent: parent)
-            let item = LocalItem(id: UUID(), name: clean, parent: parent, isFolder: true)
+            let item = LocalItem(id: UUID(), name: clean, parent: parent, isFolder: true, addedAt: Date())
             var next = items
             next[item.id] = item
             try commit(next)
@@ -145,7 +178,7 @@ private final class LocalLibrary: ObservableObject {
         defer { importing = false }
         var failures: [String] = []
         for source in urls {
-            let item = LocalItem(id: UUID(), name: source.lastPathComponent, parent: parent, isFolder: false)
+            var item = LocalItem(id: UUID(), name: source.lastPathComponent, parent: parent, isFolder: false, addedAt: Date())
             let target = url(for: item)
             let directory = target.deletingLastPathComponent()
             do {
@@ -169,6 +202,7 @@ private final class LocalLibrary: ObservableObject {
                     if let coordinationError { throw coordinationError }
                     if let copyError { throw copyError }
                 }.value
+                item.bytes = try? target.resourceValues(forKeys: [.fileSizeKey]).fileSize
                 try validate(item.name, parent: parent)
                 var next = items
                 next[item.id] = item
@@ -181,20 +215,75 @@ private final class LocalLibrary: ObservableObject {
         if !failures.isEmpty { error = failures.joined(separator: "\n") }
     }
 
-    func update(_ id: UUID, change: (inout LocalItem) -> Void) {
-        guard var item = items[id] else { return }
-        change(&item)
+    func rename(_ id: UUID, to input: String) {
+        guard var item = items[id], isVisible(item) else { return }
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name != item.name else { return }
+        do {
+            try validate(name, parent: item.parent, excluding: id)
+            let before = url(for: item)
+            item.name = name
+            let after = url(for: item)
+            var next = items
+            next[id] = item
+            if !item.isFolder { try FileManager.default.moveItem(at: before, to: after) }
+            do { try commit(next) } catch {
+                if !item.isFolder { try FileManager.default.moveItem(at: after, to: before) }
+                throw error
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func includesAncestor(of item: LocalItem, in ids: Set<UUID>) -> Bool {
+        var current = item.parent
+        while let id = current {
+            if ids.contains(id) { return true }
+            current = items[id]?.parent
+        }
+        return false
+    }
+
+    func move(_ selected: [LocalItem], to parent: UUID?) {
+        let ids = Set(selected.map(\.id))
         var next = items
-        next[id] = item
+        do {
+            if let parent {
+                guard let target = items[parent], !ids.contains(parent), !includesAncestor(of: target, in: ids) else {
+                    throw LocalLibraryError.unavailable
+                }
+            }
+            var names = Set<String>()
+            for entry in selected where !includesAncestor(of: entry, in: ids) {
+                guard let item = items[entry.id], isVisible(item) else { throw LocalLibraryError.unavailable }
+                try validate(item.name, parent: parent, excluding: item.id)
+                guard names.insert(item.name.folding(options: .caseInsensitive, locale: nil)).inserted else {
+                    throw LocalLibraryError.duplicate
+                }
+                next[item.id]?.parent = parent
+            }
+            try commit(next)
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func update(_ selected: [LocalItem], rootsOnly: Bool = false, change: (inout LocalItem) -> Void) {
+        let ids = Set(selected.map(\.id))
+        var next = items
+        for id in ids {
+            guard var item = items[id], isVisible(item) else { continue }
+            if rootsOnly && includesAncestor(of: item, in: ids) { continue }
+            change(&item)
+            next[id] = item
+        }
         do { try commit(next) } catch { self.error = error.localizedDescription }
     }
 
-    func restore(_ item: LocalItem) {
-        guard items[item.id]?.deletedAt != nil else { return }
+    func restore(_ selected: [LocalItem]) {
         var next = items
-        var current: LocalItem? = item
-        while var entry = current {
-            if entry.deletedAt != nil {
+        for item in selected {
+            var current = next[item.id]
+            while var entry = current {
+                current = entry.parent.flatMap { next[$0] }
+                guard entry.deletedAt != nil else { continue }
                 if next.values.contains(where: {
                     $0.parent == entry.parent && $0.deletedAt == nil &&
                     $0.name.caseInsensitiveCompare(entry.name) == .orderedSame
@@ -205,7 +294,6 @@ private final class LocalLibrary: ObservableObject {
                 entry.deletedAt = nil
                 next[entry.id] = entry
             }
-            current = entry.parent.flatMap { next[$0] }
         }
         do { try commit(next) } catch { self.error = error.localizedDescription }
     }
@@ -240,12 +328,21 @@ private final class LocalLibrary: ObservableObject {
 
 @MainActor
 struct LocalFiles: View {
-    @StateObject private var library = LocalLibrary()
+    private let start: LocalDestination?
+
+    init(start: String = "") {
+        switch start {
+        case "favorites": self.start = .favorites
+        case "trash": self.start = .trash
+        case "search": self.start = .search
+        default: self.start = nil
+        }
+    }
 
     var body: some View {
-        LocalDirectory(library: library, destination: nil)
+        LocalDirectory(library: .shared, destination: start)
             .navigationDestination(for: LocalDestination.self) { destination in
-                LocalDirectory(library: library, destination: destination)
+                LocalDirectory(library: .shared, destination: destination)
             }
     }
 }
@@ -260,7 +357,16 @@ private struct LocalDirectory: View {
     @State private var picking = false
     @State private var creating = false
     @State private var folderName = ""
-    @State private var permanent: LocalItem?
+    @State private var permanent: [LocalItem] = []
+    @State private var moving: [LocalItem] = []
+    @State private var renaming: LocalItem?
+    @State private var selecting = false
+    @State private var selection = Set<UUID>()
+    @State private var category = LocalCategory.all
+    @State private var openFolder: UUID?
+    @AppStorage("local.grid") private var grid = false
+    @AppStorage("local.order") private var order = LocalOrder.name
+    @AppStorage("local.descending") private var descending = false
 
     private var folder: UUID? {
         if case let .folder(id) = destination { return id }
@@ -271,15 +377,57 @@ private struct LocalDirectory: View {
         switch destination {
         case .favorites: return "Избранное"
         case .trash: return "Корзина"
+        case .search: return "Поиск"
         case .folder(let id): return library.items[id]?.name ?? "Папка"
         case nil: return "Файлы"
         }
     }
 
     var body: some View {
-        let rows = library.contents(destination, query: query)
+        let rows = library.contents(destination, query: query, order: order, descending: descending).filter { category.matches($0) }
+        browser(rows)
+            .navigationTitle(title)
+            .searchable(text: $query, prompt: destination == nil || destination == .search ? "Поиск во всех папках" : "Поиск")
+            .quickLookPreview($preview)
+            .navigationDestination(item: $openFolder) { id in
+                LocalDirectory(library: library, destination: .folder(id))
+            }
+            .onChange(of: rows.map(\.id)) { _, ids in selection.formIntersection(ids) }
+            .toolbar { controls(rows) }
+            .safeAreaInset(edge: .bottom) {
+                if selecting { actions(rows.filter { selection.contains($0.id) }) }
+            }
+            .sheet(isPresented: Binding(get: { !moving.isEmpty }, set: { if !$0 { moving = [] } })) {
+                LocalMovePicker(library: library, selected: moving) { parent in
+                    library.move(moving, to: parent)
+                    moving = []
+                    finishSelection()
+                }
+            }
+            .alert("Переименовать", isPresented: Binding(
+                get: { renaming != nil }, set: { if !$0 { renaming = nil } }
+            ), presenting: renaming) { item in
+                TextField("Название", text: $folderName)
+                Button("Сохранить") { library.rename(item.id, to: folderName) }
+                Button("Отмена", role: .cancel) {}
+            }
+    }
+
+    private func browser(_ rows: [LocalItem]) -> some View {
         List {
-            if destination == nil && query.isEmpty {
+            if destination == .search {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        ForEach(LocalCategory.allCases, id: \.self) { option in
+                            Button(option.rawValue) { category = option }
+                                .buttonStyle(.borderedProminent)
+                                .tint(category == option ? Color.accentColor : Color(uiColor: .secondarySystemGroupedBackground))
+                                .foregroundStyle(category == option ? Color.white : Color.primary)
+                        }
+                    }
+                }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+            }
+            if destination == nil && query.isEmpty && !selecting {
                 Section {
                     NavigationLink(value: LocalDestination.favorites) {
                         Label("Избранное", systemImage: "star.fill").foregroundStyle(.orange)
@@ -297,12 +445,19 @@ private struct LocalDirectory: View {
                     Button("Повторить загрузку") { library.load() }
                 } else if rows.isEmpty {
                     emptyState
-                }
-                ForEach(rows) { item in
-                    if destination == .trash {
-                        trashRow(item)
-                    } else {
-                        fileRow(item)
+                } else if grid && destination != .trash {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 125), spacing: 12)], spacing: 12) {
+                        ForEach(rows) { item in tile(item) }
+                    }.listRowBackground(Color.clear).listRowInsets(EdgeInsets())
+                } else {
+                    ForEach(rows) { item in
+                        if selecting {
+                            selectButton(item, compact: false)
+                        } else if destination == .trash {
+                            trashRow(item)
+                        } else {
+                            fileRow(item)
+                        }
                     }
                 }
             } header: {
@@ -313,33 +468,12 @@ private struct LocalDirectory: View {
                 }
             }
         }
-        .navigationTitle(title)
         .task(id: phase) {
             guard phase == .active else { return }
             library.load()
             while !Task.isCancelled {
                 library.expire()
                 do { try await Task.sleep(for: .seconds(60)) } catch { return }
-            }
-        }
-        .searchable(text: $query, prompt: destination == nil ? "Поиск во всех папках" : "Поиск")
-        .quickLookPreview($preview)
-        .toolbar {
-            if destination == nil || folder != nil {
-                ToolbarItem(placement: .topBarTrailing) {
-                    if library.importing {
-                        ProgressView()
-                    } else {
-                        Menu {
-                            Button("Импортировать", systemImage: "square.and.arrow.down") { picking = true }
-                            Button("Новая папка", systemImage: "folder.badge.plus") {
-                                folderName = ""
-                                creating = true
-                            }
-                        } label: { Label("Добавить", systemImage: "plus.circle.fill") }
-                        .disabled(!library.ready)
-                    }
-                }
             }
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
@@ -354,12 +488,12 @@ private struct LocalDirectory: View {
             Button("Отмена", role: .cancel) {}
         }
         .alert("Удалить навсегда?", isPresented: Binding(
-            get: { permanent != nil }, set: { if !$0 { permanent = nil } }
-        ), presenting: permanent) { item in
-            Button("Удалить", role: .destructive) { library.erase([item]) }
+            get: { !permanent.isEmpty }, set: { if !$0 { permanent = [] } }
+        ), presenting: permanent) { entries in
+            Button("Удалить", role: .destructive) { library.erase(entries); finishSelection() }
             Button("Отмена", role: .cancel) {}
-        } message: { item in
-            Text(item.isFolder ? "Папка «\(item.name)» и всё её содержимое будут удалены." : "Файл «\(item.name)» будет удалён.")
+        } message: { entries in
+            Text("Выбрано объектов: \(entries.count). Все вложенные файлы также будут удалены. Отменить это действие нельзя.")
         }
         .alert("Не удалось выполнить действие", isPresented: Binding(
             get: { library.error != nil }, set: { if !$0 { library.error = nil } }
@@ -369,12 +503,14 @@ private struct LocalDirectory: View {
     }
 
     @ViewBuilder private var emptyState: some View {
-        if !query.isEmpty {
+        if destination == .search && query.isEmpty {
+            ContentUnavailableView("Нет файлов", systemImage: "doc.text.magnifyingglass")
+        } else if !query.isEmpty {
             ContentUnavailableView.search(text: query)
         } else if destination == .trash {
             ContentUnavailableView("Корзина пуста", systemImage: "trash")
         } else if destination == .favorites {
-            ContentUnavailableView("Нет избранного", systemImage: "star", description: Text("Смахните файл вправо, чтобы добавить его сюда."))
+            ContentUnavailableView("Нет избранного", systemImage: "star", description: Text("Удерживайте файл и выберите «В избранное»."))
         } else {
             ContentUnavailableView {
                 Label("Здесь пока пусто", systemImage: "folder")
@@ -386,13 +522,164 @@ private struct LocalDirectory: View {
         }
     }
 
+    @ToolbarContentBuilder
+    private func controls(_ rows: [LocalItem]) -> some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            if selecting {
+                Button(selection.count == rows.count ? "Снять все" : "Выбрать все") {
+                    selection = selection.count == rows.count ? [] : Set(rows.map(\.id))
+                }
+                Button("Готово") { finishSelection() }
+            } else {
+                if destination == nil || folder != nil {
+                    if library.importing {
+                        ProgressView()
+                    } else {
+                        Menu {
+                            Button("Импортировать", systemImage: "square.and.arrow.down") { picking = true }
+                            Button("Новая папка", systemImage: "folder.badge.plus") {
+                                folderName = ""
+                                creating = true
+                            }
+                        } label: { Label("Добавить", systemImage: "plus.circle.fill") }
+                        .disabled(!library.ready)
+                    }
+                }
+                if destination != .trash {
+                    Button { grid.toggle() } label: {
+                        Label(grid ? "Список" : "Сетка", systemImage: grid ? "list.bullet" : "square.grid.2x2")
+                    }
+                }
+                Menu {
+                    Button("Выбрать", systemImage: "checkmark.circle") { selecting = true }
+                        .disabled(rows.isEmpty)
+                    if destination == .trash {
+                        Button("Очистить корзину", systemImage: "trash", role: .destructive) {
+                            permanent = rows
+                        }.disabled(rows.isEmpty || !query.isEmpty)
+                    } else {
+                        Picker("Сортировка", selection: $order) {
+                            ForEach(LocalOrder.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }.pickerStyle(.inline)
+                        Picker("Порядок", selection: $descending) {
+                            Text("По возрастанию").tag(false)
+                            Text("По убыванию").tag(true)
+                        }.pickerStyle(.inline)
+                    }
+                } label: { Label("Действия", systemImage: "ellipsis.circle") }
+            }
+        }
+    }
+
+    private func finishSelection() {
+        selection.removeAll()
+        selecting = false
+    }
+
+    private func actions(_ entries: [LocalItem]) -> some View {
+        HStack(spacing: 18) {
+            Text("Выбрано: \(entries.count)").font(.subheadline.bold())
+            Spacer()
+            Group {
+                if destination == .trash {
+                    Button("Восстановить", systemImage: "arrow.uturn.backward") {
+                        library.restore(entries)
+                        finishSelection()
+                    }
+                    Button("Удалить навсегда", systemImage: "trash.fill", role: .destructive) { permanent = entries }
+                } else {
+                    let allFavorites = entries.allSatisfy(\.favorite)
+                    Button(allFavorites ? "Убрать из избранного" : "В избранное", systemImage: allFavorites ? "star.slash" : "star") {
+                        library.update(entries) { $0.favorite = !allFavorites }
+                        finishSelection()
+                    }
+                    if !entries.isEmpty && !entries.contains(where: \.isFolder) {
+                        ShareLink(items: entries.map { library.url(for: $0) }) {
+                            Label("Экспортировать", systemImage: "square.and.arrow.up")
+                        }
+                    }
+                    Button("Переместить", systemImage: "folder") { moving = entries }
+                    Button("В корзину", systemImage: "trash", role: .destructive) {
+                        library.update(entries, rootsOnly: true) { $0.deletedAt = Date() }
+                        finishSelection()
+                    }
+                }
+            }.disabled(entries.isEmpty).labelStyle(.iconOnly).font(.title3)
+        }.padding().background(.bar)
+    }
+
+    @ViewBuilder private func commands(_ item: LocalItem) -> some View {
+        Button("Выбрать", systemImage: "checkmark.circle") {
+            selecting = true
+            selection = [item.id]
+        }
+        Button("Переименовать", systemImage: "pencil") {
+            folderName = item.name
+            renaming = item
+        }
+        Button("Переместить", systemImage: "folder") { moving = [item] }
+        favoriteButton(item)
+        if !item.isFolder {
+            ShareLink(item: library.url(for: item)) { Label("Экспортировать", systemImage: "square.and.arrow.up") }
+        }
+        trashButton(item)
+    }
+
+    private func selectButton(_ item: LocalItem, compact: Bool) -> some View {
+        Button {
+            if !selection.insert(item.id).inserted { selection.remove(item.id) }
+        } label: {
+            HStack {
+                Image(systemName: selection.contains(item.id) ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(Color.accentColor)
+                if compact { tileLabel(item) } else { label(item) }
+            }.contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+
+    private func tileLabel(_ item: LocalItem) -> some View {
+        VStack(spacing: 10) {
+            Image(systemName: item.symbol).font(.system(size: 40))
+                .foregroundStyle(item.isFolder ? Color.accentColor : Color.indigo)
+            Text(item.name).font(.subheadline.weight(.medium))
+                .lineLimit(2, reservesSpace: true).truncationMode(.middle).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .overlay(alignment: .topTrailing) {
+            if item.favorite { Image(systemName: "star.fill").foregroundStyle(.orange).font(.caption) }
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func tile(_ item: LocalItem) -> some View {
+        Group {
+            if selecting {
+                selectButton(item, compact: true)
+            } else {
+                Button {
+                    if item.isFolder { openFolder = item.id } else { preview = library.url(for: item) }
+                } label: { tileLabel(item) }
+                    .buttonStyle(.plain)
+                    .contextMenu { commands(item) }
+            }
+        }
+        .padding(12)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+    }
+
     private func label(_ item: LocalItem) -> some View {
         HStack(spacing: 12) {
             Image(systemName: item.symbol)
                 .font(.title3).foregroundStyle(Color.accentColor)
                 .frame(width: 40, height: 40)
                 .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-            Text(item.name).lineLimit(2).truncationMode(.middle).foregroundStyle(.primary)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.name).lineLimit(2).truncationMode(.middle).foregroundStyle(.primary)
+                HStack {
+                    if let bytes = item.bytes { Text(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)) }
+                    if let added = item.addedAt { Text(added, style: .date) }
+                }.font(.caption).foregroundStyle(.secondary)
+            }
             Spacer()
             if item.favorite { Image(systemName: "star.fill").foregroundStyle(.orange) }
         }
@@ -414,21 +701,18 @@ private struct LocalDirectory: View {
         }
         .swipeActions(edge: .leading) { favoriteButton(item) }
         .swipeActions { trashButton(item) }
-        .contextMenu {
-            favoriteButton(item)
-            trashButton(item)
-        }
+        .contextMenu { commands(item) }
     }
 
     private func favoriteButton(_ item: LocalItem) -> some View {
         Button(item.favorite ? "Убрать из избранного" : "В избранное", systemImage: item.favorite ? "star.slash" : "star") {
-            library.update(item.id) { $0.favorite.toggle() }
+            library.update([item]) { $0.favorite.toggle() }
         }.tint(.orange)
     }
 
     private func trashButton(_ item: LocalItem) -> some View {
         Button("В корзину", systemImage: "trash", role: .destructive) {
-            library.update(item.id) { $0.deletedAt = Date() }
+            library.update([item]) { $0.deletedAt = Date() }
         }
     }
 
@@ -442,10 +726,56 @@ private struct LocalDirectory: View {
                 }
             }
             HStack {
-                Button("Восстановить") { library.restore(item) }
+                Button("Восстановить") { library.restore([item]) }
                 Spacer()
-                Button("Удалить навсегда", role: .destructive) { permanent = item }
+                Button("Удалить навсегда", role: .destructive) { permanent = [item] }
             }.buttonStyle(.borderless).font(.subheadline)
         }.padding(.vertical, 4)
+    }
+}
+
+@MainActor
+private struct LocalMovePicker: View {
+    @ObservedObject var library: LocalLibrary
+    let selected: [LocalItem]
+    let onMove: (UUID?) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var path: [UUID] = []
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            folders(nil)
+                .navigationDestination(for: UUID.self) { id in folders(id) }
+        }
+    }
+
+    private func folders(_ parent: UUID?) -> some View {
+        let ids = Set(selected.map(\.id))
+        let targets = library.contents(parent.map { .folder($0) }, query: "").filter {
+            $0.isFolder && !ids.contains($0.id) && !library.includesAncestor(of: $0, in: ids)
+        }
+        return List {
+            Section("Выберите папку") {
+                ForEach(targets) { folder in
+                    NavigationLink(value: folder.id) {
+                        Label(folder.name, systemImage: "folder.fill")
+                    }
+                }
+                if targets.isEmpty { Text("Нет доступных подпапок").foregroundStyle(.secondary) }
+            }
+        }
+        .navigationTitle(parent.flatMap { library.items[$0]?.name } ?? "На этом iPhone")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Отмена") { dismiss() }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            Button("Переместить сюда") { onMove(parent) }
+                .buttonStyle(.borderedProminent)
+                .disabled(selected.allSatisfy { $0.parent == parent })
+                .padding()
+        }
     }
 }

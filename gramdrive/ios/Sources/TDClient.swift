@@ -116,7 +116,7 @@ import UIKit
                 "files_directory":dir.appending(path:"media").path, "use_file_database":true,
                 "use_chat_info_database":true, "use_message_database":true, "use_secret_chats":false,
                 "use_test_dc":false, "system_language_code":"ru", "device_model":"iPhone",
-                "system_version":UIDevice.current.systemVersion, "application_version":"1.9.0"]
+                "system_version":UIDevice.current.systemVersion, "application_version":"1.9.1"]
             request.merge(info) { _, b in b }
             _ = try await call(request)
         } catch { errorMessage = error.localizedDescription }

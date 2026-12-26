@@ -51,11 +51,22 @@ private struct DriveEntry: Identifiable {
     let name: String
     let bytes: Int64
     let symbol: String
+    let thumbnail: Int64
+    let mini: Data?
 
     init?(_ message: TDObject) {
         let content = message.obj("content")
         guard message.flag("can_be_saved"), !content.flag("is_secret"),
               message.obj("sending_state").isEmpty, message.obj("self_destruct_type").isEmpty else { return nil }
+        let caption = content.obj("caption").str("text")
+        guard !caption.hasPrefix("tde1:"), !caption.hasPrefix("tdk1:") else { return nil }
+        var manifest = TDObject()
+        if caption.hasPrefix("td1:") {
+            guard let metadata = (try? JSONSerialization.jsonObject(with: Data(caption.dropFirst(4).utf8))) as? TDObject,
+                  !metadata.flag("hd"), !metadata.flag("ar"), !metadata.flag("e"),
+                  metadata.num("tr") == 0, metadata.num("pc") <= 1 else { return nil }
+            manifest = metadata
+        }
         id = message.num("id")
         let file: TDObject
         switch content.str("@type") {
@@ -63,16 +74,27 @@ private struct DriveEntry: Identifiable {
             let key = content.str("@type").dropFirst(7).lowercased()
             let media = content.obj(key)
             file = media.obj(key)
-            let title = media.str("file_name")
+            let title = manifest.str("n").isEmpty ? media.str("file_name") : manifest.str("n")
             guard !["teledrive.folders.json", "teledrive.keybackup"].contains(title) else { return nil }
             name = title.isEmpty ? "Файл №\(message.num("id"))" : title
-            symbol = key == "video" ? "film" : key == "audio" ? "music.note" :
-                (media.str("mime_type").hasPrefix("image/") ? "photo" : "doc")
+            let mime = manifest.str("m").isEmpty ? media.str("mime_type") : manifest.str("m")
+            let type = UTType(filenameExtension: (title as NSString).pathExtension)
+            if key == "video" || mime.hasPrefix("video/") || type?.conforms(to: .movie) == true {
+                symbol = "film"
+            } else if mime.hasPrefix("image/") || type?.conforms(to: .image) == true {
+                symbol = "photo"
+            } else {
+                symbol = key == "audio" ? "music.note" : "doc"
+            }
+            thumbnail = media.obj("thumbnail").obj("file").num("id")
+            mini = Data(base64Encoded: media.obj("minithumbnail").str("data"))
         case "messagePhoto":
-            guard let size = content.obj("photo").items("sizes").max(by: {
-                $0.num("width") * $0.num("height") < $1.num("width") * $1.num("height")
-            }) else { return nil }
+            let photo = content.obj("photo")
+            let sizes = photo.items("sizes").sorted { $0.num("width") < $1.num("width") }
+            guard let size = sizes.last else { return nil }
             file = size.obj("photo")
+            thumbnail = sizes.last(where: { $0.num("width") <= 640 })?.obj("photo").num("id") ?? 0
+            mini = Data(base64Encoded: photo.obj("minithumbnail").str("data"))
             name = "Фото №\(message.num("id")).jpg"
             symbol = "photo"
         default: return nil
@@ -200,11 +222,45 @@ private struct DriveEntry: Identifiable {
         return list
     }
 
+    func ensureAlbum(_ album: String, chat: Int64) async throws {
+        let transfer = DriveTransfer.shared
+        guard transfer.chat == nil else { throw DriveFailure("Сейчас выполняется загрузка.") }
+        transfer.chat = chat
+        defer { transfer.reset() }
+        guard try await driveInfo(chat, writing: true) != nil else { throw DriveFailure("Диск не найден.") }
+        let name = albumTopic(album)
+        let existing = try await driveTopics(chat)
+        if !existing.contains(where: { $0.name == name }) { _ = try await addTopic(chat, name) }
+    }
+
+    private func albumTopic(_ album: String) -> String {
+        let label = album.trimmingCharacters(in: .whitespacesAndNewlines)
+        if label.isEmpty { return "Фото" }
+        let full = "📁 " + label
+        if full.utf16.count <= 128 { return full }
+        let hash = label.utf16.reduce(UInt32(0)) { ($0 &* 31) &+ UInt32($1) }
+        let suffix = String(format: " · %08x", hash)
+        var tail = String(label.suffix(128))
+        while tail.utf16.count > 124 - suffix.utf16.count { tail.removeFirst() }
+        return "📁 …" + tail + suffix
+    }
+
+    fileprivate func downloadDriveFile(_ id: Int64, priority: Int = 16) async throws -> URL {
+        let file = try await call(["@type": "downloadFile", "file_id": id, "priority": priority,
+                                   "offset": 0, "limit": 0, "synchronous": true])
+        let local = file.obj("local")
+        let path = local.str("path")
+        guard local.flag("is_downloading_completed"), !path.isEmpty, FileManager.default.fileExists(atPath: path)
+        else { throw DriveFailure("Не удалось скачать файл.") }
+        return URL(fileURLWithPath: path)
+    }
+
     func uploadPhoto(_ url: URL, album: String) async throws {
         let chat = Int64(UserDefaults.standard.integer(forKey: driveKey))
         guard chat != 0 else { throw DriveFailure("Сначала выберите диск во вкладке «Диски».") }
-        let label = album.trimmingCharacters(in: .whitespacesAndNewlines)
-        try await sendDriveFile(url, chat: chat, album: label.isEmpty ? "Фото" : "📁 " + label)
+        let video = UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) == true
+        let target = album.isEmpty && video ? "Видео" : albumTopic(album)
+        try await sendDriveFile(url, chat: chat, album: target)
     }
 
     fileprivate func sendDriveFile(_ url: URL, chat: Int64, topic: DriveTopic? = nil, album: String = "") async throws {
@@ -231,7 +287,18 @@ private struct DriveEntry: Identifiable {
         try Task.checkCancellation()
         let input: TDObject = ["@type": "inputFileLocal", "path": copy.path]
         let document: TDObject = ["@type": "inputDocument", "document": input, "disable_content_type_detection": true]
-        let content: TDObject = ["@type": "inputMessageDocument", "document": document]
+        // The Android indexer rebuilds unencrypted entries from td1 captions.
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let size = try copy.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        let path = target.name.hasPrefix("📁 ") ? String(target.name.dropFirst(2)).replacingOccurrences(of: "/", with: "_") : ""
+        let manifest: TDObject = [
+            "id": UUID().uuidString.lowercased(), "n": copy.lastPathComponent, "p": path,
+            "m": UTType(filenameExtension: copy.pathExtension)?.preferredMIMEType ?? "application/octet-stream",
+            "s": size, "ct": now, "mt": now
+        ]
+        let json = try JSONSerialization.data(withJSONObject: manifest)
+        let caption: TDObject = ["@type": "formattedText", "text": "td1:" + String(decoding: json, as: UTF8.self)]
+        let content: TDObject = ["@type": "inputMessageDocument", "document": document, "caption": caption]
         let destination: TDObject = ["@type": "messageTopicForum", "forum_topic_id": target.id]
         let message = try await call(["@type": "sendMessage", "chat_id": chat, "topic_id": destination,
                                       "input_message_content": content])
@@ -357,6 +424,9 @@ private struct DriveAlbums: View {
             }
             if busy { ProgressView() }
             if !error.isEmpty { Text(error).foregroundStyle(.red) }
+            NavigationLink {
+                CloudBrowser(client: client, media: false, initial: drive)
+            } label: { Label("Поиск по диску", systemImage: "magnifyingglass") }
             Section("Темы") {
                 ForEach(topics) { item in
                     NavigationLink {
@@ -482,13 +552,203 @@ private struct DriveFiles: View {
         error = ""
         defer { operation = "" }
         do {
-            let file = try await client.call(["@type": "downloadFile", "file_id": item.fileID, "priority": 16,
-                                              "offset": 0, "limit": 0, "synchronous": true])
-            let local = file.obj("local")
-            let path = local.str("path")
-            guard local.flag("is_downloading_completed"), !path.isEmpty, FileManager.default.fileExists(atPath: path)
-            else { throw DriveFailure("Не удалось скачать файл.") }
-            preview = URL(fileURLWithPath: path)
+            preview = try await client.downloadDriveFile(item.fileID)
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+struct CloudMedia: View {
+    let client: TDClient
+    var body: some View { CloudBrowser(client: client, media: true) }
+}
+
+struct DriveSearch: View {
+    let client: TDClient
+    var body: some View { CloudBrowser(client: client, media: false) }
+}
+
+private struct CloudBrowser: View {
+    let client: TDClient
+    let media: Bool
+    var initial: Drive? = nil
+    @AppStorage(driveKey) private var selected = 0
+    @State private var choices: [Drive] = []
+    @State private var chat: Int64 = 0
+    @State private var query = ""
+    @State private var category = "Все"
+    @State private var entries: [DriveEntry] = []
+    @State private var cursor: Int64 = 0
+    @State private var busy = false
+    @State private var downloading = false
+    @State private var error = ""
+    @State private var preview: URL?
+    @State private var generation = UUID()
+
+    private var visible: [DriveEntry] {
+        switch category {
+        case "Фото": return entries.filter { $0.symbol == "photo" }
+        case "Видео": return entries.filter { $0.symbol == "film" }
+        default: return entries
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 15) {
+                if !choices.isEmpty {
+                    Picker("Диск", selection: $chat) {
+                        ForEach(choices) { drive in Text(drive.name).tag(drive.id) }
+                    }.pickerStyle(.menu)
+                }
+                if media {
+                    Picker("Тип", selection: $category) {
+                        ForEach(["Все", "Фото", "Видео"], id: \.self) { Text($0) }
+                    }.pickerStyle(.segmented)
+                }
+                if !error.isEmpty { Text(error).font(.callout).foregroundStyle(.red) }
+                if downloading { ProgressView("Получаем оригинал") }
+                if !busy && visible.isEmpty && error.isEmpty {
+                    ContentUnavailableView(chat == 0 ? "Нет дисков" : "Ничего не найдено",
+                        systemImage: media ? "photo.stack" : "magnifyingglass",
+                        description: Text(chat == 0 ? "Откройте «Диски» для подключения." :
+                            "Зашифрованные, скрытые и составные файлы здесь не показываются."))
+                }
+                results.disabled(downloading)
+                if busy { ProgressView().frame(maxWidth: .infinity) }
+                else if cursor != 0 {
+                    Button("Показать ещё") { Task { await load(older: true) } }
+                        .buttonStyle(.bordered).frame(maxWidth: .infinity)
+                }
+            }.padding()
+        }
+        .navigationTitle(media ? "В облаке" : "Поиск")
+        .searchable(text: $query, prompt: "Поиск по диску")
+        .quickLookPreview($preview)
+        .task(id: selected) { await discover() }
+        .task(id: "\(chat):\(query)") {
+            guard chat != 0 else { return }
+            if !query.isEmpty { try? await Task.sleep(for: .milliseconds(500)) }
+            guard !Task.isCancelled else { return }
+            await load()
+        }
+        .refreshable { await discover() }
+    }
+
+    @ViewBuilder private var results: some View {
+        if media {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 5)], spacing: 5) {
+                ForEach(visible) { file in
+                    Button { Task { await open(file) } } label: {
+                        CloudTile(client: client, file: file)
+                    }.buttonStyle(.plain).accessibilityLabel(file.name)
+                }
+            }
+        } else {
+            LazyVStack(alignment: .leading, spacing: 14) {
+                ForEach(visible) { file in
+                    Button { Task { await open(file) } } label: {
+                        HStack(spacing: 13) {
+                            Image(systemName: file.symbol).frame(width: 32)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(file.name).lineLimit(2).foregroundStyle(.primary)
+                                Text(ByteCountFormatter.string(fromByteCount: file.bytes, countStyle: .file))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "arrow.down.circle")
+                        }
+                    }
+                    Divider()
+                }
+            }
+        }
+    }
+
+    @MainActor private func discover() async {
+        busy = true
+        error = ""
+        do {
+            let drives: [Drive]
+            if let initial { drives = [initial] } else { drives = try await client.findDrives() }
+            guard !Task.isCancelled else { return }
+            choices = drives
+            let next = drives.first(where: { $0.id == Int64(selected) })?.id ?? drives.first?.id ?? 0
+            if next == chat && next != 0 { await load() }
+            else {
+                entries = []
+                cursor = 0
+                chat = next
+                busy = false
+            }
+        } catch { self.error = error.localizedDescription; busy = false }
+    }
+
+    @MainActor private func load(older: Bool = false) async {
+        let token = UUID()
+        generation = token
+        let source = chat
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        busy = true
+        error = ""
+        if !older { cursor = 0; entries = [] }
+        defer { if token == generation { busy = false } }
+        do {
+            // Android sends the original photos and videos as documents. A Telegram
+            // photo-only filter would quietly omit those originals.
+            let searching = !text.isEmpty
+            var request: TDObject = ["@type": searching ? "searchChatMessages" : "getChatHistory",
+                                     "chat_id": source, "from_message_id": cursor, "offset": 0, "limit": 75]
+            if searching { request["query"] = text }
+            let result = try await client.call(request)
+            guard !Task.isCancelled, token == generation, source == chat else { return }
+            let page = result.items("messages")
+            let next = searching ? result.num("next_from_message_id") : (page.last?.num("id") ?? 0)
+            cursor = next == cursor ? 0 : next
+            var seen = Set(entries.map(\.id))
+            for file in page.compactMap(DriveEntry.init) {
+                if media && !["photo", "film"].contains(file.symbol) { continue }
+                if seen.insert(file.id).inserted { entries.append(file) }
+            }
+        } catch { if token == generation { self.error = error.localizedDescription } }
+    }
+
+    @MainActor private func open(_ file: DriveEntry) async {
+        guard !downloading else { return }
+        let source = chat
+        downloading = true
+        defer { downloading = false }
+        do {
+            let url = try await client.downloadDriveFile(file.fileID)
+            if source == chat { preview = url }
+        } catch { self.error = error.localizedDescription }
+    }
+}
+
+private struct CloudTile: View {
+    let client: TDClient
+    let file: DriveEntry
+    @State private var image: UIImage?
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 12).fill(.quaternary)
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                if let image { Image(uiImage: image).resizable().scaledToFill() }
+                else { Image(systemName: file.symbol).font(.title2).foregroundStyle(.secondary) }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(alignment: .bottomLeading) {
+                if file.symbol == "film" {
+                    Image(systemName: "play.fill").font(.caption).foregroundStyle(.white)
+                        .padding(7).background(.black.opacity(0.55), in: Circle()).padding(6)
+                }
+            }
+            .task(id: file.fileID) {
+                image = file.mini.flatMap { UIImage(data: $0) }
+                guard file.thumbnail != 0,
+                      let url = try? await client.downloadDriveFile(file.thumbnail, priority: 2),
+                      !Task.isCancelled, let thumbnail = UIImage(contentsOfFile: url.path) else { return }
+                image = thumbnail
+            }
     }
 }

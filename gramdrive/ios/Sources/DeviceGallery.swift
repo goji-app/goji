@@ -1,4 +1,5 @@
 import SwiftUI
+import AVKit
 import Photos
 import PhotosUI
 import Security
@@ -14,23 +15,30 @@ struct DeviceGallery: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var access = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     @State private var albums: [PHAssetCollection] = []
-    @State private var showAlbums = false
+    @State private var filter = GalleryFilter.all
     @State private var backup = false
     @State private var revision = 0
 
     var body: some View {
         VStack(spacing: 12) {
             if access == .authorized || access == .limited {
-                Picker("Раздел", selection: $showAlbums) {
-                    Text("Все фото").tag(false)
-                    Text("Альбомы").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal)
+                HStack(spacing: 5) {
+                    ForEach(GalleryFilter.allCases, id: \.self) { tab in
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) { filter = tab }
+                        } label: {
+                            Text(tab.rawValue).font(.subheadline.weight(.semibold))
+                                .lineLimit(1).minimumScaleFactor(0.7)
+                                .frame(maxWidth: .infinity, minHeight: 40)
+                                .foregroundStyle(filter == tab ? Color(uiColor: .systemBackground) : .primary)
+                                .background(filter == tab ? Color.primary : Color.secondary.opacity(0.1), in: Capsule())
+                        }.buttonStyle(.plain)
+                    }
+                }.padding(.horizontal, 10)
                 if access == .limited {
                     settingsLink("Изменить доступ к фото")
                 }
-                if showAlbums {
+                if filter == .albums {
                     if albums.isEmpty {
                         ContentUnavailableView("Нет доступных альбомов", systemImage: "rectangle.stack")
                     } else {
@@ -38,7 +46,7 @@ struct DeviceGallery: View {
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 18) {
                                 ForEach(albums, id: \.localIdentifier) { album in
                                     NavigationLink {
-                                        LibraryGrid(album: album, revision: revision)
+                                        LibraryGrid(album: album, revision: revision, sendToTelegram: sendToTelegram)
                                             .navigationTitle(album.localizedTitle ?? "Альбом")
                                             .toolbar {
                                                 ToolbarItem(placement: .topBarTrailing) {
@@ -55,7 +63,7 @@ struct DeviceGallery: View {
                         }
                     }
                 } else {
-                    LibraryGrid(album: nil, revision: revision)
+                    LibraryGrid(album: nil, revision: revision, sendToTelegram: sendToTelegram, filter: filter).id(filter)
                 }
             } else {
                 ContentUnavailableView {
@@ -106,9 +114,15 @@ struct DeviceGallery: View {
     }
 }
 
-private func imageAssets(_ album: PHAssetCollection?) -> PHFetchResult<PHAsset> {
+private func imageAssets(_ album: PHAssetCollection?, filter: GalleryFilter = .all) -> PHFetchResult<PHAsset> {
     let options = PHFetchOptions()
-    options.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue)
+    if filter == .photos || filter == .videos {
+        let type: PHAssetMediaType = filter == .videos ? .video : .image
+        options.predicate = NSPredicate(format: "mediaType == %d", type.rawValue)
+    } else {
+        options.predicate = NSPredicate(format: "mediaType == %d OR mediaType == %d",
+                                        PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
+    }
     options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
     if let album { return PHAsset.fetchAssets(in: album, options: options) }
     return PHAsset.fetchAssets(with: options)
@@ -139,50 +153,199 @@ private struct AlbumCover: View {
     }
 }
 
+private enum GalleryFilter: String, CaseIterable {
+    case all = "Все", photos = "Фото", videos = "Видео", albums = "Альбомы"
+}
+
+private enum GalleryPeriod: String, CaseIterable {
+    case day = "Дни", month = "Месяцы", year = "Годы"
+    var component: Calendar.Component {
+        switch self { case .day: return .day; case .month: return .month; case .year: return .year }
+    }
+    func label(_ date: Date) -> String {
+        if date == .distantPast { return "Без даты" }
+        switch self {
+        case .day:
+            if Calendar.current.isDateInToday(date) { return "Сегодня" }
+            if Calendar.current.isDateInYesterday(date) { return "Вчера" }
+            return date.formatted(.dateTime.day().month(.wide).year())
+        case .month: return date.formatted(.dateTime.month(.wide).year())
+        case .year: return date.formatted(.dateTime.year())
+        }
+    }
+}
+
+private struct MediaGroup: Identifiable {
+    let id: Date
+    let range: Range<Int>
+}
+
+private struct MediaIndex {
+    let assets: [PHAsset]
+    let groups: [MediaGroup]
+
+    static func load(album: PHAssetCollection?, filter: GalleryFilter, period: GalleryPeriod) async -> Self {
+        let result = imageAssets(album, filter: filter)
+        let calendar = Calendar.current
+        var rows: [PHAsset] = []
+        var groups: [MediaGroup] = []
+        var start = 0
+        var current: Date?
+        for i in 0..<result.count {
+            if Task.isCancelled { break }
+            let asset = result.object(at: i)
+            let date = asset.creationDate.flatMap { calendar.dateInterval(of: period.component, for: $0)?.start } ?? Date.distantPast
+            if date != current {
+                if let current { groups.append(MediaGroup(id: current, range: start..<i)) }
+                current = date
+                start = i
+            }
+            rows.append(asset)
+        }
+        if let current { groups.append(MediaGroup(id: current, range: start..<rows.count)) }
+        return Self(assets: rows, groups: groups)
+    }
+}
+
 private struct PhotoSelection: Identifiable {
-    let asset: PHAsset
-    var id: String { asset.localIdentifier }
+    let index: Int
+    let assets: [PHAsset]
+    var id: String { assets[index].localIdentifier }
 }
 
 private struct LibraryGrid: View {
     let album: PHAssetCollection?
     let revision: Int
-    @State private var assets: PHFetchResult<PHAsset>?
+    let sendToTelegram: (URL, String) async throws -> Void
+    var filter: GalleryFilter = .all
+    @State private var content: MediaIndex?
+    @State private var period = GalleryPeriod.day
+    @State private var columns = 3
     @State private var selection: PhotoSelection?
+    @State private var chosen = Set<String>()
+    @State private var choosing = false
+    @State private var sending = false
+    @State private var refresh = 0
+
+    private var albumName: String { album?.localizedTitle ?? "iPhone" }
+    private var key: String { "\(revision)/\(refresh)/\(period.rawValue)/\(filter.rawValue)" }
 
     var body: some View {
-        Group {
-            if let assets, assets.count > 0 {
-                ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 108), spacing: 4)], spacing: 4) {
-                        ForEach(0..<assets.count, id: \.self) { i in
-                            let asset = assets.object(at: i)
-                            Button {
-                                selection = PhotoSelection(asset: asset)
-                            } label: {
-                                Color.secondary.opacity(0.08).aspectRatio(1, contentMode: .fit)
-                                    .overlay { LibraryImage(asset: asset).id(asset.localIdentifier) }
-                                    .clipShape(RoundedRectangle(cornerRadius: 9))
+        VStack(spacing: 0) {
+            controls
+            if let content {
+                if content.assets.isEmpty {
+                    ContentUnavailableView(filter == .videos ? "Нет видео" : "Нет снимков", systemImage: "photo")
+                } else {
+                    ScrollView {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: columns), spacing: 4) {
+                            ForEach(content.groups) { group in
+                                Section {
+                                    ForEach(group.range, id: \.self) { i in
+                                        cell(content.assets[i], index: i, media: content.assets)
+                                    }
+                                } header: {
+                                    groupHeader(group, content.assets)
+                                }
                             }
-                            .accessibilityLabel(asset.creationDate?.formatted() ?? "Фото")
-                            .buttonStyle(.plain)
-                        }
-                    }.padding(.horizontal, 8)
+                        }.padding(.horizontal, 8)
+                    }
+                    .refreshable { refresh += 1 }
+                    .simultaneousGesture(MagnifyGesture().onEnded { value in
+                        if value.magnification > 1.15 { columns = max(2, columns - 1) }
+                        if value.magnification < 0.85 { columns = min(7, columns + 1) }
+                    })
                 }
-                .refreshable { assetsReload() }
-            } else if assets == nil {
-                ProgressView()
             } else {
-                ContentUnavailableView("Нет фотографий", systemImage: "photo")
+                ProgressView().frame(maxHeight: .infinity)
             }
         }
-        .task(id: revision) { assetsReload() }
-        .fullScreenCover(item: $selection, onDismiss: { assetsReload() }) { item in
-            PhotoDetail(asset: item.asset)
+        .task(id: key) {
+            let next = await MediaIndex.load(album: album, filter: filter, period: period)
+            guard !Task.isCancelled else { return }
+            content = next
+            if !chosen.isEmpty { chosen.formIntersection(next.assets.map(\.localIdentifier)) }
+        }
+        .fullScreenCover(item: $selection, onDismiss: { refresh += 1 }) { item in
+            PhotoDetail(item: item, albumName: albumName, sendToTelegram: sendToTelegram)
+        }
+        .sheet(isPresented: $sending) {
+            OriginalSender(
+                assets: content?.assets.filter { chosen.contains($0.localIdentifier) } ?? [],
+                album: albumName, send: sendToTelegram,
+                onSent: { chosen.remove($0); if chosen.isEmpty { choosing = false } }
+            )
         }
     }
 
-    private func assetsReload() { assets = imageAssets(album) }
+    private var controls: some View {
+        HStack {
+            if choosing {
+                Button("Отмена") { choosing = false; chosen.removeAll() }
+                Spacer()
+                Button("Отправить (\(chosen.count))", systemImage: "paperplane.fill") { sending = true }
+                    .disabled(chosen.isEmpty)
+            } else {
+                Menu {
+                    Picker("Группировка", selection: $period) {
+                        ForEach(GalleryPeriod.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    Picker("Столбцы", selection: $columns) {
+                        ForEach(2...7, id: \.self) { Text("\($0)").tag($0) }
+                    }
+                } label: { Label(period.rawValue, systemImage: "slider.horizontal.3") }
+                Spacer()
+                Button("Выбрать") { choosing = true }.disabled(content?.assets.isEmpty != false)
+            }
+        }.font(.subheadline.weight(.semibold)).padding(.horizontal).frame(minHeight: 44)
+    }
+
+    private func groupHeader(_ group: MediaGroup, _ media: [PHAsset]) -> some View {
+        HStack {
+            Text(period.label(group.id)).font(.title3.bold())
+            Text("\(group.range.count)").font(.caption.bold()).padding(.horizontal, 8).padding(.vertical, 3)
+                .background(.orange.opacity(0.18), in: Capsule())
+            Spacer()
+            Button {
+                let ids = Set(group.range.map { media[$0].localIdentifier })
+                choosing = true
+                if ids.isSubset(of: chosen) { chosen.subtract(ids) } else { chosen.formUnion(ids) }
+            } label: {
+                Image(systemName: "checkmark.circle").frame(width: 44, height: 44)
+            }.accessibilityLabel("Выбрать группу")
+        }.padding(.leading, 7).padding(.top, 6)
+    }
+
+    private func cell(_ asset: PHAsset, index: Int, media: [PHAsset]) -> some View {
+        let id = asset.localIdentifier
+        let checked = chosen.contains(id)
+        return Color.secondary.opacity(0.1).aspectRatio(1, contentMode: .fit)
+            .overlay { LibraryImage(asset: asset).id(id).padding(checked ? 5 : 0) }
+            .overlay(alignment: .bottomTrailing) {
+                if asset.mediaType == .video {
+                    let seconds = Int(asset.duration)
+                    Label(String(format: "%d:%02d", seconds / 60, seconds % 60), systemImage: "play.fill")
+                        .font(.caption2.bold()).foregroundStyle(.white).padding(4)
+                        .background(.black.opacity(0.6), in: Capsule()).padding(3)
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                if choosing {
+                    Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(.white).background(checked ? Color.accentColor : Color.black.opacity(0.35), in: Circle())
+                        .padding(6)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if !choosing { selection = PhotoSelection(index: index, assets: media) }
+                else if checked { chosen.remove(id) } else { chosen.insert(id) }
+            }
+            .onLongPressGesture { choosing = true; chosen.insert(id) }
+            .accessibilityLabel(asset.creationDate?.formatted() ?? "Медиа")
+            .accessibilityAddTraits(.isButton)
+    }
 }
 
 private struct LibraryImage: View {
@@ -226,55 +389,201 @@ private struct LibraryImage: View {
     }
 }
 
+private struct LibraryVideo: View {
+    let asset: PHAsset
+    @State private var request: PHImageRequestID?
+    @State private var player: AVPlayer?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let player { VideoPlayer(player: player) }
+            else if failed { ContentUnavailableView("Видео недоступно", systemImage: "video.slash") }
+            else { ProgressView() }
+        }
+        .onAppear {
+            let options = PHVideoRequestOptions()
+            options.isNetworkAccessAllowed = true
+            request = PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { item, info in
+                DispatchQueue.main.async {
+                    if let item { player = AVPlayer(playerItem: item) }
+                    else { failed = true }
+                }
+            }
+        }
+        .onDisappear {
+            if let request { PHImageManager.default().cancelImageRequest(request) }
+            player?.pause()
+            player = nil
+        }
+    }
+}
+
 private struct PhotoDetail: View {
     @Environment(\.dismiss) private var dismiss
-    let asset: PHAsset
+    @State private var media: [PHAsset]
+    @State private var current: String
+    let albumName: String
+    let sendToTelegram: (URL, String) async throws -> Void
     @State private var confirm = false
     @State private var busy = false
+    @State private var sending = false
     @State private var failure: String?
+
+    init(item: PhotoSelection, albumName: String, sendToTelegram: @escaping (URL, String) async throws -> Void) {
+        _media = State(initialValue: item.assets)
+        _current = State(initialValue: item.id)
+        self.albumName = albumName
+        self.sendToTelegram = sendToTelegram
+    }
 
     var body: some View {
         NavigationStack {
-            LibraryImage(asset: asset, large: true)
+            if let index = media.firstIndex(where: { $0.localIdentifier == current }) {
+                let asset = media[index]
+                TabView(selection: $current) {
+                    ForEach(media, id: \.localIdentifier) { entry in
+                        Group {
+                            if entry.mediaType == .video && current == entry.localIdentifier {
+                                LibraryVideo(asset: entry)
+                            } else {
+                                LibraryImage(asset: entry, large: true)
+                            }
+                        }.tag(entry.localIdentifier)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                .disabled(busy)
                 .background(.black)
-                .navigationTitle(asset.creationDate?.formatted(date: .abbreviated, time: .shortened) ?? "Фото")
+                .safeAreaInset(edge: .bottom) {
+                    Text("\(index + 1) / \(media.count)").font(.caption.monospacedDigit()).padding(8)
+                }
+                .navigationTitle(asset.creationDate?.formatted(date: .abbreviated, time: .shortened) ?? "Медиа")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Закрыть") { dismiss() }.disabled(busy)
                     }
-                    ToolbarItem(placement: .topBarTrailing) {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button("Отправить", systemImage: "paperplane") { sending = true }.disabled(busy)
                         if asset.canPerform(.delete) {
                             Button("Удалить", systemImage: "trash", role: .destructive) { confirm = true }
                                 .disabled(busy)
                         }
                     }
                 }
-                .confirmationDialog("Удалить фото из медиатеки iPhone и iCloud?", isPresented: $confirm, titleVisibility: .visible) {
-                    Button("Удалить фото", role: .destructive) {
-                        busy = true
-                        Task {
-                            defer { busy = false }
-                            do {
-                                try await PHPhotoLibrary.shared().performChanges {
-                                    PHAssetChangeRequest.deleteAssets([asset] as NSArray)
-                                }
-                                dismiss()
-                            } catch {
-                                failure = error.localizedDescription
-                            }
-                        }
-                    }
+                .sheet(isPresented: $sending) {
+                    OriginalSender(assets: [asset], album: albumName, send: sendToTelegram, onSent: { _ in })
+                }
+                .confirmationDialog("Удалить из медиатеки iPhone и iCloud?", isPresented: $confirm, titleVisibility: .visible) {
+                    Button("Удалить", role: .destructive) { delete(asset, at: index) }
                 } message: {
-                    Text("Фото попадёт в «Недавно удалённые» приложения «Фото». Копия на сервере останется.")
+                    Text("Файл попадёт в «Недавно удалённые» приложения «Фото». Копия на сервере останется.")
                 }
                 .alert("Не удалось удалить", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
                     Button("Закрыть") { failure = nil }
                 } message: { Text(failure ?? "") }
+            }
         }.preferredColorScheme(.dark)
+    }
+
+    private func delete(_ asset: PHAsset, at index: Int) {
+        busy = true
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                try await PHPhotoLibrary.shared().performChanges {
+                    PHAssetChangeRequest.deleteAssets([asset] as NSArray)
+                }
+                if media.count == 1 { dismiss(); return }
+                media.remove(at: index)
+                current = media[min(index, media.count - 1)].localIdentifier
+            } catch { failure = error.localizedDescription }
+        }
     }
 }
 
+private struct OriginalSender: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var originals: [PHAsset]
+    let album: String
+    let send: (URL, String) async throws -> Void
+    let onSent: (String) -> Void
+    @State private var sent = 0
+    @State private var running = false
+    @State private var stop = false
+    @State private var errorText = ""
+
+    init(assets: [PHAsset], album: String, send: @escaping (URL, String) async throws -> Void,
+         onSent: @escaping (String) -> Void) {
+        _originals = State(initialValue: assets)
+        self.album = album
+        self.send = send
+        self.onSent = onSent
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    LabeledContent("Альбом", value: album)
+                    LabeledContent("Отправлено", value: "\(sent) из \(originals.count)")
+                    ProgressView(value: Double(sent), total: Double(max(1, originals.count)))
+                    if running {
+                        Button("Остановить после файла") { stop = true }.disabled(stop)
+                    } else if sent < originals.count {
+                        Button("Отправить оригиналы", systemImage: "paperplane.fill") {
+                            running = true
+                            Task { await upload() }
+                        }
+                    }
+                } footer: {
+                    Text("Фото и видео отправляются файлами на выбранный диск Telegram. Для Live Photo сохраняется неподвижный кадр. Оставьте приложение открытым.")
+                }
+                if !errorText.isEmpty { Text(errorText) }
+            }
+            .navigationTitle("Загрузка на диск")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Закрыть") { dismiss() }.disabled(running)
+                }
+            }
+        }.presentationDetents([.medium, .large]).interactiveDismissDisabled(running)
+    }
+
+    @MainActor private func upload() async {
+        stop = false
+        errorText = ""
+        defer { running = false }
+        do {
+            while sent < originals.count && !stop {
+                let asset = originals[sent]
+                let resourceType: PHAssetResourceType = asset.mediaType == .video ? .video : .photo
+                guard let resource = PHAssetResource.assetResources(for: asset).first(where: { $0.type == resourceType }) else {
+                    throw BackupError("Не удалось получить оригинал.")
+                }
+                let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+                defer { try? FileManager.default.removeItem(at: folder) }
+                let name = (resource.originalFilename as NSString).lastPathComponent
+                guard !name.isEmpty, ![".", "..", "/"].contains(name) else { throw BackupError("Недопустимое имя файла.") }
+                let file = folder.appendingPathComponent(name)
+                let options = PHAssetResourceRequestOptions()
+                options.isNetworkAccessAllowed = true
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    PHAssetResourceManager.default().writeData(for: resource, toFile: file, options: options) { error in
+                        if let error { continuation.resume(throwing: error) }
+                        else { continuation.resume() }
+                    }
+                }
+                try await send(file, album)
+                sent += 1
+                onSent(asset.localIdentifier)
+            }
+        } catch { errorText = error.localizedDescription }
+    }
+}
 
 private struct AlbumBackupButton: View {
     let album: PHAssetCollection
@@ -294,7 +603,7 @@ private struct BackupError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-private struct StorageLogin: Codable {
+struct StorageLogin: Codable {
     var address = ""
     var token = ""
 
@@ -339,8 +648,16 @@ private struct StorageLogin: Codable {
         return url
     }
 
-    func upload(_ data: Data, filename: String, mime: String) async throws -> Bool {
-        let target = try endpoint().appendingPathComponent("photos").appendingPathComponent(filename)
+    func upload(_ data: Data, filename: String, mime: String, album: String? = nil) async throws -> Bool {
+        var target = try endpoint().appendingPathComponent("photos")
+        for segment in [album, filename].compactMap({ $0 }) {
+            guard !segment.isEmpty, !segment.hasPrefix("."), segment.utf8.count <= 240,
+                  segment == segment.trimmingCharacters(in: .whitespacesAndNewlines),
+                  segment.rangeOfCharacter(from: CharacterSet(charactersIn: "/\\:*?\"<>|\0\r\n")) == nil
+            else { throw BackupError("Сервер не поддерживает это имя файла или альбома.") }
+        }
+        if let album { target = target.appendingPathComponent("albums").appendingPathComponent(album) }
+        target = target.appendingPathComponent(filename)
         var request = URLRequest(url: target, timeoutInterval: 300)
         request.httpMethod = "PUT"
         let credentials = Data("gramdrive:\(token)".utf8).base64EncodedString()
@@ -489,3 +806,4 @@ private struct PhotoBackupSheet: View {
         return try await login.upload(data, filename: filename, mime: type.preferredMIMEType ?? "application/octet-stream")
     }
 }
+
