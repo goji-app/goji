@@ -806,4 +806,3 @@ private struct PhotoBackupSheet: View {
         return try await login.upload(data, filename: filename, mime: type.preferredMIMEType ?? "application/octet-stream")
     }
 }
-

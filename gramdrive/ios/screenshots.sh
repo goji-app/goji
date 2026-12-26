@@ -13,7 +13,7 @@ for entry in welcome:-1 collections:2 photos:0 files:3 search:1 dark:2; do
     name=${entry%:*}
     tab=${entry#*:}
     if [[ "$name" == dark ]]; then xcrun simctl ui "$device" appearance dark; fi
-    xcrun simctl launch --terminate-running-process "$device" "$bundle" -AppleLanguages '(ru)' -AppleLocale ru_RU -previewTab "$tab"
+    SIMCTL_CHILD_GRAM_PREVIEW_TAB="$tab" xcrun simctl launch --terminate-running-process "$device" "$bundle" -AppleLanguages '(ru)' -AppleLocale ru_RU
     sleep 5
     xcrun simctl io "$device" screenshot "build/previews/$name.png"
 done

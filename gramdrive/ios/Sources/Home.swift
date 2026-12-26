@@ -51,7 +51,7 @@ struct Home: View {
     @ObservedObject var client: TDClient
     @StateObject private var backup = AlbumBackup()
     #if targetEnvironment(simulator)
-    private let preview = UserDefaults.standard.object(forKey: "previewTab") as? Int ?? -1
+    private let preview = Int(ProcessInfo.processInfo.environment["GRAM_PREVIEW_TAB"] ?? "") ?? -1
     #else
     private let preview = -1
     #endif
