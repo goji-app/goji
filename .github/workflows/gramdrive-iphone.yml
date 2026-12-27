@@ -10,8 +10,8 @@ permissions:
   contents: read
 jobs:
   iphone:
-    runs-on: macos-15-intel
-    timeout-minutes: 25
+    runs-on: macos-15
+    timeout-minutes: 35
     defaults:
       run:
         working-directory: gramdrive/ios
@@ -48,7 +48,7 @@ jobs:
 
       - name: Capture iPhone screens
         run: bash screenshots.sh
-        timeout-minutes: 7
+        timeout-minutes: 15
       - uses: actions/upload-artifact@v4
         if: always()
         with:
