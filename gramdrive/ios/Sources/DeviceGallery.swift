@@ -406,7 +406,12 @@ private struct LibraryVideo: View {
             options.isNetworkAccessAllowed = true
             request = PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { item, info in
                 DispatchQueue.main.async {
-                    if let item { player = AVPlayer(playerItem: item) }
+                    if let item {
+                        let video = AVPlayer(playerItem:item)
+                        video.isMuted = UserDefaults.standard.bool(forKey:"player.mute")
+                        player = video
+                        if UserDefaults.standard.bool(forKey:"player.auto") { video.play() }
+                    }
                     else { failed = true }
                 }
             }

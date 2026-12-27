@@ -103,7 +103,7 @@ final class BackgroundSync: NSObject, PHPhotoLibraryChangeObserver {
         guard enabled, registered else { return }
         let request = BGProcessingTaskRequest(identifier: identifier)
         request.requiresNetworkConnectivity = true
-        request.requiresExternalPower = false
+        request.requiresExternalPower = UserDefaults.standard.bool(forKey:"sync.power")
         // The system chooses the actual start time.
         request.earliestBeginDate = Date().addingTimeInterval(15 * 60)
         do { try BGTaskScheduler.shared.submit(request) }

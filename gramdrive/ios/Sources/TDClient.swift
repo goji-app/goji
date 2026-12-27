@@ -4,6 +4,7 @@ import UIKit
 
 @MainActor final class TDClient: ObservableObject {
     typealias JSON = [String: Any]
+    let transfers = Transfers()
     @Published var state = "starting"
     @Published var errorMessage = ""
     @Published var hint = ""
@@ -74,9 +75,10 @@ import UIKit
             } else { continuation.resume(returning: value) }
             return
         }
+        if kind == "updateFile" || kind == "updateConnectionState" { transfers.receive(value) }
         if kind.hasPrefix("update") { driveUpdate(value) }
         let auth = value["authorization_state"] as? JSON ?? value
-        guard let next = auth["@type"] as? String, next.hasPrefix("authorizationState"), next != state else { return }
+        guard let next = auth["@type"] as? String, next.hasPrefix("authorizationState"), (next != state || next == "authorizationStateWaitOtherDeviceConfirmation") else { return }
         state = next
         hint = auth["password_hint"] as? String ?? auth["link"] as? String ?? ""
         errorMessage = ""

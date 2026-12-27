@@ -262,12 +262,14 @@ import UniformTypeIdentifiers
                     }
                 }
                 if mirror && !allowRemoval { status += " · Удаление недоступно при ограниченном доступе." }
+                if sent + deleted > 0 { SyncPreferences.report(success:true) }
                 return true
             } catch is CancellationError {
                 status = "Синхронизация остановлена."
                 return false
             } catch {
                 status = error.localizedDescription
+                SyncPreferences.report(success:false)
                 return false
             }
         }

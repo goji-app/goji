@@ -42,6 +42,7 @@ struct Horizon: View {
 }
 
 private enum Panel: String, Identifiable {
+    case transfers = "Передачи"
     case archived = "Архив", hidden = "Скрытые", offline = "Офлайн"
     case disks = "Диски", cloud = "Облачные альбомы", settings = "Настройки"
     case favorites = "Избранное", trash = "Корзина", backup = "Резервные копии"
@@ -99,6 +100,7 @@ struct Home: View {
                                 if ready { Drives(client: client) } else { SignIn(client: client) }
                             case .cloud:
                                 if ready { CloudMedia(client: client) } else { SignIn(client: client) }
+                            case .transfers: TransferCenter(client:client,transfers:client.transfers,backup:backup)
                             case .offline: LocalFiles(start:"offline")
                             case .archived, .hidden:
                                 if ready { CloudShelf(client:client, section:item == .hidden ? "hidden" : "archived") }
@@ -191,7 +193,7 @@ struct Home: View {
                     tile(.offline, "arrow.down.circle.fill", .peach)
                     tile(.archived, "archivebox.fill", .card)
                     tile(.hidden, "eye.slash.fill", .lavender)
-                    tile(.disks, "externaldrive.fill", .honey)
+                    tile(.transfers, "arrow.up.arrow.down.circle.fill", .honey)
                     tile(.backup, "arrow.triangle.2.circlepath", .peach)
                     tile(.trash, "trash.fill", .card)
                 }

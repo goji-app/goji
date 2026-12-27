@@ -1,11 +1,15 @@
 import SwiftUI
 import LocalAuthentication
+import CoreImage.CIFilterBuiltins
 
 @main @MainActor struct GramDriveApp: App {
     @StateObject private var client: TDClient
     private let sync: BackgroundSync
     @AppStorage("backup.auto") private var automatic = false
     @AppStorage("backup.backgroundConsent") private var consent = false
+    @AppStorage("sync.power") private var charging = false
+    @AppStorage("player.auto") private var autoplay = false
+    @AppStorage("player.mute") private var mute = false
     @AppStorage("appearance") private var appearance = 0
     @AppStorage("protect") private var protect = false
     @Environment(\.scenePhase) private var phase
@@ -23,6 +27,17 @@ import LocalAuthentication
             ZStack {
                 if !protect || unlocked { Home(client: client, backup: sync.backup, settings: AnyView(
                         Form {
+                            SyncPreferences()
+                            Section("Видео на iPhone") {
+                                Toggle("Автовоспроизведение",isOn:$autoplay)
+                                Toggle("Начинать без звука",isOn:$mute)
+                            }
+                            Button("Разрешения iPhone") {
+                                if let url = URL(string:UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                            }
+                            if client.state != "authorizationStateWaitTdlibParameters" && client.state != "starting" {
+                                NavigationLink("Сеть и кэш") { TelegramNetwork(client:client) }
+                            }
                             Section("Оформление") {
                                 Picker("Тема", selection: $appearance) {
                                     Text("Системная").tag(0)
@@ -54,6 +69,7 @@ import LocalAuthentication
             .onChange(of: !protect || unlocked) { _, accessible in
                 sync.sceneChanged(phase, accessible: accessible)
             }
+            .onChange(of: charging) { _,_ in sync.preferencesChanged() }
             .onChange(of: consent) { _, _ in sync.preferencesChanged() }
             .onChange(of: automatic) { _, _ in sync.preferencesChanged() }
             .onChange(of: client.state) { _, state in
@@ -107,12 +123,24 @@ struct SignIn: View {
                             TextField(title, text: $value)
                                 .keyboardType(step == "PhoneNumber" ? .phonePad : step == "EmailAddress" ? .emailAddress : .default)
                         }
+                    } else if step == "OtherDeviceConfirmation" {
+                        TelegramQR(link:client.hint)
                     } else if client.state == "starting" {
                         ProgressView()
                     } else {
                         Text("Завершите регистрацию в официальном приложении Telegram.")
                     }
                 }.textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled()
+                if step == "PhoneNumber" {
+                    Button("Войти по QR-коду",systemImage:"qrcode") {
+                        Task {
+                            busy = true
+                            defer { busy = false }
+                            do { _ = try await client.call(["@type":"requestQrCodeAuthentication","other_user_ids":[Int64]()]) }
+                            catch { client.errorMessage = error.localizedDescription }
+                        }
+                    }.disabled(busy)
+                }
                 if !client.errorMessage.isEmpty { Text(client.errorMessage).foregroundStyle(.red) }
                 if prompts[step] != nil || step == "TdlibParameters" {
                     Button { Task { await submit() } } label: {
@@ -138,5 +166,25 @@ struct SignIn: View {
         default: return
         }
         do { _ = try await client.call(request) } catch { client.errorMessage = error.localizedDescription }
+    }
+}
+
+private struct TelegramQR: View {
+    let link: String
+    private var code: CGImage? {
+        guard link.hasPrefix("tg://login?") else { return nil }
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(link.utf8)
+        guard let output = filter.outputImage else { return nil }
+        return CIContext().createCGImage(output,from:output.extent)
+    }
+    var body: some View {
+        VStack {
+            if let code {
+                Image(decorative:code,scale:1).interpolation(.none).resizable().scaledToFit()
+                    .frame(maxWidth:250).padding(24).background(Color.white)
+            } else { ProgressView() }
+            Text("На другом устройстве откройте Telegram → Настройки → Устройства и отсканируйте код. Не передавайте код другим людям.")
+        }.frame(maxWidth:.infinity).privacySensitive()
     }
 }

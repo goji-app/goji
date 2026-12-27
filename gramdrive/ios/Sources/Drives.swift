@@ -81,12 +81,10 @@ private struct DriveEntry: Identifiable {
         fileKey = manifest.str("id")
         hidden = manifest.flag("hd")
         archived = manifest.flag("ar")
-        if !trash {
-            guard hidden == (section == "hidden"), hidden || archived == (section == "archived") else { return nil }
-        }
         favorite = manifest.flag("fv")
         trashed = manifest.num("tr")
-        guard (trashed > 0) == trash else { return nil }
+        guard CollectionRules.visible(hidden:hidden, archived:archived, trashed:trashed > 0,
+            favorite:favorite, section:trash ? "trash" : section) else { return nil }
         id = message.num("id")
         let file: TDObject
         switch content.str("@type") {
@@ -365,6 +363,7 @@ private struct DriveEntry: Identifiable {
 struct Drives: View {
     let client: TDClient
     @AppStorage(driveKey) private var selected = 0
+    @State private var renaming: Drive?
     @State private var drives: [Drive] = []
     @State private var busy = false
     @State private var adding = false
@@ -419,6 +418,11 @@ struct Drives: View {
                                 }
                             }.padding(.vertical, 6)
                         }
+                        .contextMenu {
+                            if !drive.legacy {
+                                Button("Переименовать диск",systemImage:"pencil") { label = drive.name; renaming = drive }
+                            }
+                        }
                     }
                 } header: { Text("В Telegram") }
             }
@@ -426,6 +430,22 @@ struct Drives: View {
         .navigationTitle("Диски")
         .task { if drives.isEmpty { await reload() } }
         .refreshable { await reload() }
+        .alert("Переименовать группу Telegram",isPresented:Binding(get:{ renaming != nil },set:{ if !$0 { renaming = nil } }),presenting:renaming) { drive in
+            TextField("Название",text:$label)
+            Button("Сохранить") {
+                let name = label.trimmingCharacters(in:.whitespacesAndNewlines)
+                Task {
+                    do {
+                        guard !name.isEmpty, name.utf16.count <= 110,
+                              try await client.driveInfo(drive.id,writing:true)?.name == drive.name
+                        else { throw DriveFailure("Проверьте название и обновите список дисков.") }
+                        _ = try await client.call(["@type":"setChatTitle","chat_id":drive.id,"title":"GramDrive " + name])
+                        await reload()
+                    } catch { self.error = error.localizedDescription }
+                }
+            }
+            Button("Отмена",role:.cancel) {}
+        }
         .alert("Новый диск", isPresented: $adding) {
             TextField("Название", text: $label)
             Button("Отмена", role: .cancel) {}
@@ -528,12 +548,15 @@ private struct DriveFiles: View {
     @State private var editing: DriveEntry?
     @State private var preview: URL?
     @AppStorage("cloud.sort") private var sort = 0
+    @State private var stopBatch = false
+    @State private var batch = false
     @State private var importing = false
 
     var body: some View {
         List {
             if !operation.isEmpty { TransferProgressLabel(client: client, fallback: operation) }
             if !error.isEmpty { Text(error).foregroundStyle(.red) }
+            if batch { Button("Остановить после файла") { stopBatch = true }.disabled(stopBatch) }
             if files.isEmpty && operation.isEmpty && error.isEmpty {
                 ContentUnavailableView("Файлов пока нет", systemImage: "folder")
             }
@@ -570,7 +593,7 @@ private struct DriveFiles: View {
                     .disabled(!operation.isEmpty)
             }
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.data]) { result in
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.data], allowsMultipleSelection:true) { result in
             guard let topic else { return }
             switch result {
             case .success(let url): Task { await upload(url, to: topic) }
@@ -610,18 +633,28 @@ private struct DriveFiles: View {
         } catch { self.error = error.localizedDescription }
     }
 
-    @MainActor private func upload(_ url: URL, to topic: DriveTopic) async {
+    @MainActor private func upload(_ urls: [URL], to topic: DriveTopic) async {
         guard operation.isEmpty else { return }
-        operation = "Отправляем в Telegram"
+        batch = urls.count > 1
+        stopBatch = false
         error = ""
-        do {
-            try await client.sendDriveFile(url, chat: drive.id, topic: topic)
-            operation = ""
-            await load()
-        } catch {
-            operation = ""
-            self.error = error.localizedDescription
+        var sent = 0
+        var issue = ""
+        for url in urls {
+            if stopBatch { break }
+            operation = "Отправка \(sent+1) из \(urls.count)"
+            do {
+                try await client.sendDriveFile(url, chat:drive.id, topic:topic)
+                sent += 1
+            } catch {
+                issue = url.lastPathComponent + " — " + error.localizedDescription
+                break
+            }
         }
+        operation = ""
+        batch = false
+        if sent > 0 { await load() }
+        if sent < urls.count { error = "Отправлено \(sent) из \(urls.count). " + issue }
     }
 
     @MainActor private func open(_ item: DriveEntry) async {
@@ -844,7 +877,6 @@ private struct CloudBrowser: View {
             var seen = Set(entries.map(\.id))
             for file in page.compactMap({ DriveEntry($0, trash: section == "trash", section:section) }) {
                 if !text.isEmpty && !file.name.localizedCaseInsensitiveContains(text) { continue }
-                if section == "favorites" && !file.favorite { continue }
                 if media && !["photo", "film"].contains(file.symbol) { continue }
                 if seen.insert(file.id).inserted { entries.append(file) }
             }
@@ -1261,9 +1293,7 @@ private struct TransferProgressLabel: View {
         else { throw DriveFailure("Файл изменился. Обновите список.") }
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         if field == "n" {
-            guard !name.isEmpty, ![".","..","teledrive.keybackup","teledrive.folders.json"].contains(name),
-                  name.utf8.count <= 255, !name.contains("/"), !name.contains(":"), !name.utf8.contains(0)
-            else { throw DriveFailure("Недопустимое имя.") }
+            guard CollectionRules.validName(name) else { throw DriveFailure("Недопустимое имя.") }
             data["n"] = name
         }
         else if field == "hd" { data["hd"] = !file.hidden }
