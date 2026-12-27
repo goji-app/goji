@@ -648,7 +648,7 @@ struct StorageLogin: Codable {
         return url
     }
 
-    func upload(_ data: Data, filename: String, mime: String, album: String? = nil) async throws -> Bool {
+    private func managedURL(album: String?, filename: String) throws -> URL {
         var target = try endpoint().appendingPathComponent("photos")
         for segment in [album, filename].compactMap({ $0 }) {
             guard !segment.isEmpty, !segment.hasPrefix("."), segment.utf8.count <= 240,
@@ -658,6 +658,24 @@ struct StorageLogin: Codable {
         }
         if let album { target = target.appendingPathComponent("albums").appendingPathComponent(album) }
         target = target.appendingPathComponent(filename)
+        return target
+    }
+
+    func removeManaged(album: String, filename: String) async throws {
+        var request = URLRequest(url: try managedURL(album: album, filename: filename), timeoutInterval: 60)
+        request.httpMethod = "DELETE"
+        let credentials = Data("gramdrive:\(token)".utf8).base64EncodedString()
+        request.setValue("Basic \(credentials)", forHTTPHeaderField: "Authorization")
+        let session = URLSession(configuration: .ephemeral, delegate: NoPhotoRedirect(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        let (_, response) = try await session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 204 else {
+            throw BackupError("Сервер не подтвердил удаление копии.")
+        }
+    }
+
+    func upload(_ data: Data, filename: String, mime: String, album: String? = nil) async throws -> Bool {
+        let target = try managedURL(album: album, filename: filename)
         var request = URLRequest(url: target, timeoutInterval: 300)
         request.httpMethod = "PUT"
         let credentials = Data("gramdrive:\(token)".utf8).base64EncodedString()

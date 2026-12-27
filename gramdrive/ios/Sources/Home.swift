@@ -49,7 +49,7 @@ private enum Panel: String, Identifiable {
 
 struct Home: View {
     @ObservedObject var client: TDClient
-    @StateObject private var backup = AlbumBackup()
+    @ObservedObject var backup: AlbumBackup
     #if targetEnvironment(simulator)
     private let preview = Int(ProcessInfo.processInfo.environment["GRAM_PREVIEW_TAB"] ?? "") ?? -1
     #else
@@ -59,7 +59,6 @@ struct Home: View {
     @State private var panel: Panel?
     @State private var cloudSearch = true
     @AppStorage("intro190") private var welcomed = false
-    @Environment(\.scenePhase) private var phase
     let settings: AnyView
     private var ready: Bool { client.state == "authorizationStateReady" }
     private let tabs = [("Фото","photo"),("Поиск","magnifyingglass"),("Коллекции","rectangle.stack"),("Файлы","folder")]
@@ -111,10 +110,6 @@ struct Home: View {
                         }
                     }
                 }
-                .onChange(of: phase, initial: true) { _, value in
-                    if value == .active { backup.resume(client) } else if value == .background { backup.stop() }
-                }
-                .onChange(of: ready) { _, connected in if connected && phase == .active { backup.resume(client) } }
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {

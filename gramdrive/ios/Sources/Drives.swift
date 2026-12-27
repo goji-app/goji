@@ -54,6 +54,8 @@ private struct DriveEntry: Identifiable {
     let thumbnail: Int64
     let mini: Data?
 
+    let originalCaption: String
+    let chatID: Int64
     let fileKey: String
     let favorite: Bool
     let trashed: Int64
@@ -63,12 +65,12 @@ private struct DriveEntry: Identifiable {
         guard message.flag("can_be_saved"), !content.flag("is_secret"),
               message.obj("sending_state").isEmpty, message.obj("self_destruct_type").isEmpty else { return nil }
         let caption = content.obj("caption").str("text")
-        guard !caption.hasPrefix("tde1:"), !caption.hasPrefix("tdk1:") else { return nil }
+        originalCaption = caption
+        chatID = message.num("chat_id")
         var manifest = TDObject()
-        if caption.hasPrefix("td1:") {
-            guard let metadata = (try? JSONSerialization.jsonObject(with: Data(caption.dropFirst(4).utf8))) as? TDObject,
-                  !metadata.flag("hd"), !metadata.flag("ar"), !metadata.flag("e"),
-                  metadata.num("pc") <= 1 else { return nil }
+        if ["td1:", "tde1:", "tdk1:"].contains(where: { caption.hasPrefix($0) }) {
+            guard let metadata = try? DriveCrypto.decode(caption, chat: chatID),
+                  !metadata.flag("hd"), !metadata.flag("ar"), metadata.num("pc") <= 1 else { return nil }
             manifest = metadata
         }
         fileKey = manifest.str("id")
@@ -108,7 +110,7 @@ private struct DriveEntry: Identifiable {
         default: return nil
         }
         fileID = file.num("id")
-        bytes = max(file.num("size"), file.num("expected_size"))
+        bytes = manifest.num("s") > 0 ? manifest.num("s") : max(file.num("size"), file.num("expected_size"))
         guard fileID != 0 else { return nil }
     }
 }
@@ -118,7 +120,7 @@ private struct DriveEntry: Identifiable {
 @MainActor private final class DriveTransfer {
     static let shared = DriveTransfer()
     var chat: Int64?
-    var outcomes: [Int64: Result<Void, Error>] = [:]
+    var outcomes: [Int64: Result<Int64, Error>] = [:]
     var temporaryID: Int64?
     var staged: URL?
 
@@ -141,7 +143,7 @@ private struct DriveEntry: Identifiable {
         let id = update.num("old_message_id")
         guard transfer.temporaryID == nil || transfer.temporaryID == id else { return }
         transfer.outcomes[id] = kind == "updateMessageSendSucceeded"
-            ? .success(Void()) : .failure(DriveFailure("Отправка не удалась. " + update.obj("error").str("message")))
+            ? .success(update.obj("message").num("id")) : .failure(DriveFailure("Отправка не удалась. " + update.obj("error").str("message")))
     }
 
     fileprivate func driveInfo(_ id: Int64, writing: Bool = false) async throws -> Drive? {
@@ -230,7 +232,7 @@ private struct DriveEntry: Identifiable {
         return list
     }
 
-    func ensureAlbum(_ album: String, chat: Int64) async throws {
+    @discardableResult func ensureAlbum(_ album: String, chat: Int64) async throws -> (id: Int64, created: Bool) {
         let transfer = DriveTransfer.shared
         guard transfer.chat == nil else { throw DriveFailure("Сейчас выполняется загрузка.") }
         transfer.chat = chat
@@ -238,7 +240,9 @@ private struct DriveEntry: Identifiable {
         guard try await driveInfo(chat, writing: true) != nil else { throw DriveFailure("Диск не найден.") }
         let name = albumTopic(album)
         let existing = try await driveTopics(chat)
-        if !existing.contains(where: { $0.name == name }) { _ = try await addTopic(chat, name) }
+        if let match = existing.first(where: { $0.name == name }) { return (match.id, false) }
+        let created = try await addTopic(chat, name)
+        return (created.id, true)
     }
 
     private func albumTopic(_ album: String) -> String {
@@ -271,12 +275,14 @@ private struct DriveEntry: Identifiable {
         try await sendDriveFile(url, chat: chat, album: target)
     }
 
-    fileprivate func sendDriveFile(_ url: URL, chat: Int64, topic: DriveTopic? = nil, album: String = "") async throws {
+    @discardableResult fileprivate func sendDriveFile(_ url: URL, chat: Int64, topic: DriveTopic? = nil,
+                                                      album: String = "", owner: String? = nil) async throws -> Int64 {
         let transfer = DriveTransfer.shared
         guard transfer.chat == nil else { throw DriveFailure("Дождитесь окончания предыдущей загрузки.") }
         transfer.chat = chat
         defer { transfer.reset() }
         guard try await driveInfo(chat, writing: true) != nil else { throw DriveFailure("Диск не найден.") }
+        try await checkUploadProtection(chat)
         let target: DriveTopic
         if let topic { target = topic }
         else if let match = try await driveTopics(chat).first(where: { $0.name == album }) { target = match }
@@ -293,25 +299,25 @@ private struct DriveEntry: Identifiable {
             try FileManager.default.copyItem(at: url, to: copy)
         }.value
         try Task.checkCancellation()
-        let input: TDObject = ["@type": "inputFileLocal", "path": copy.path]
-        let document: TDObject = ["@type": "inputDocument", "document": input, "disable_content_type_detection": true]
-        // The Android indexer rebuilds unencrypted entries from td1 captions.
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let size = try copy.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         let path = target.name.hasPrefix("📁 ") ? String(target.name.dropFirst(2)).replacingOccurrences(of: "/", with: "_") : ""
         let manifest: TDObject = [
-            "id": UUID().uuidString.lowercased(), "n": copy.lastPathComponent, "p": path,
+            "id": owner ?? UUID().uuidString.lowercased(), "n": copy.lastPathComponent, "p": path,
             "m": UTType(filenameExtension: copy.pathExtension)?.preferredMIMEType ?? "application/octet-stream",
             "s": size, "ct": now, "mt": now
         ]
-        let json = try JSONSerialization.data(withJSONObject: manifest)
-        let caption: TDObject = ["@type": "formattedText", "text": "td1:" + String(decoding: json, as: UTF8.self)]
+        let prepared = try await DriveCrypto.prepare(copy, manifest: manifest, chat: chat)
+        try Task.checkCancellation()
+        let input: TDObject = ["@type": "inputFileLocal", "path": prepared.url.path]
+        let document: TDObject = ["@type": "inputDocument", "document": input, "disable_content_type_detection": true]
+        let caption: TDObject = ["@type": "formattedText", "text": prepared.caption]
         let content: TDObject = ["@type": "inputMessageDocument", "document": document, "caption": caption]
         let destination: TDObject = ["@type": "messageTopicForum", "forum_topic_id": target.id]
         let message = try await call(["@type": "sendMessage", "chat_id": chat, "topic_id": destination,
                                       "input_message_content": content])
         let state = message.obj("sending_state")
-        if state.isEmpty { return }
+        if state.isEmpty { return message.num("id") }
         guard state.str("@type") == "messageSendingStatePending" else { throw DriveFailure("Ошибка отправки.") }
         let id = message.num("id")
         transfer.temporaryID = id
@@ -519,6 +525,9 @@ private struct DriveFiles: View {
             }
         }
         .quickLookPreview($preview)
+        .onChange(of: preview) { old, new in
+            if let old, old != new { DriveCrypto.cleanup(old) }
+        }
         .task { await load() }
         .refreshable { await load() }
     }
@@ -565,7 +574,7 @@ private struct DriveFiles: View {
         error = ""
         defer { operation = "" }
         do {
-            preview = try await client.downloadDriveFile(item.fileID)
+            preview = try await client.openDriveFile(item)
         } catch { self.error = error.localizedDescription }
     }
 }
@@ -641,7 +650,7 @@ private struct CloudBrowser: View {
                     ContentUnavailableView(chat == 0 ? "Нет дисков" : "Ничего не найдено",
                         systemImage: media ? "photo.stack" : "magnifyingglass",
                         description: Text(chat == 0 ? "Откройте «Диски» для подключения." :
-                            "Зашифрованные, скрытые и составные файлы здесь не показываются."))
+                            "Для зашифрованных файлов восстановите ключ в настройках. Скрытые и составные файлы здесь не показываются."))
                 }
                 results.disabled(downloading)
                 if busy { ProgressView().frame(maxWidth: .infinity) }
@@ -654,6 +663,9 @@ private struct CloudBrowser: View {
         .navigationTitle(section == "trash" ? "Корзина" : section == "favorites" ? "Избранное" : media ? "В облаке" : "Поиск")
         .searchable(text: $query, prompt: "Поиск по диску")
         .quickLookPreview($preview)
+        .onChange(of: preview) { old, new in
+            if let old, old != new { DriveCrypto.cleanup(old) }
+        }
         .task(id: selected) { await discover() }
         .task(id: "\(chat):\(query)") {
             guard chat != 0 else { return }
@@ -738,17 +750,17 @@ private struct CloudBrowser: View {
         do {
             // Android sends the original photos and videos as documents. A Telegram
             // photo-only filter would quietly omit those originals.
-            let searching = !text.isEmpty
-            var request: TDObject = ["@type": searching ? "searchChatMessages" : "getChatHistory",
+            // Telegram cannot search inside sealed captions. Match the names locally.
+            let request: TDObject = ["@type": "getChatHistory",
                                      "chat_id": source, "from_message_id": cursor, "offset": 0, "limit": 75]
-            if searching { request["query"] = text }
             let result = try await client.call(request)
             guard !Task.isCancelled, token == generation, source == chat else { return }
             let page = result.items("messages")
-            let next = searching ? result.num("next_from_message_id") : (page.last?.num("id") ?? 0)
+            let next = page.last?.num("id") ?? 0
             cursor = next == cursor ? 0 : next
             var seen = Set(entries.map(\.id))
             for file in page.compactMap({ DriveEntry($0, trash: section == "trash") }) {
+                if !text.isEmpty && !file.name.localizedCaseInsensitiveContains(text) { continue }
                 if section == "favorites" && !file.favorite { continue }
                 if media && !["photo", "film"].contains(file.symbol) { continue }
                 if seen.insert(file.id).inserted { entries.append(file) }
@@ -762,7 +774,7 @@ private struct CloudBrowser: View {
         downloading = true
         defer { downloading = false }
         do {
-            let url = try await client.downloadDriveFile(file.fileID)
+            let url = try await client.openDriveFile(file)
             if source == chat { preview = url }
         } catch { self.error = error.localizedDescription }
     }
@@ -824,20 +836,160 @@ private struct CloudActions: View {
                 let caption = content.obj("caption")
                 guard let fresh = DriveEntry(msg, trash:file.trashed > 0), fresh.fileKey == file.fileKey,
                       fresh.trashed == file.trashed, fresh.favorite == file.favorite,
-                      var data = try JSONSerialization.jsonObject(with: Data(caption.str("text").dropFirst(4).utf8)) as? TDObject
+                      var data = try? DriveCrypto.decode(caption.str("text"), chat: chat)
                 else { throw DriveFailure("Файл изменился. Обновите список.") }
                 let now = Int64(Date().timeIntervalSince1970 * 1000)
                 if field == "fv" { data["fv"] = !file.favorite }
                 else if file.trashed > 0 { data.removeValue(forKey:"tr") }
                 else { data["tr"] = now }
                 data["mt"] = now
-                let encoded = try JSONSerialization.data(withJSONObject:data,options:.withoutEscapingSlashes)
-                let text = "td1:" + String(decoding:encoded,as:UTF8.self)
+                let text = try DriveCrypto.encode(data, like: caption.str("text"), chat: chat)
                 _ = try await client.call(["@type":"editMessageCaption","chat_id":chat,"message_id":file.id,
                     "caption":["@type":"formattedText","text":text],
                     "show_caption_above_media":content.flag("show_caption_above_media")])
                 await refresh()
             } catch { self.error = error.localizedDescription }
+        }
+    }
+}
+
+@MainActor extension TDClient {
+    private func checkUploadProtection(_ chat: Int64) async throws {
+        if UserDefaults.standard.string(forKey:"GramDrive.encryption.\(chat)") != nil { return }
+        guard !checkedProtection.contains(chat) else { return }
+        let history = try await call(["@type":"getChatHistory","chat_id":chat,
+            "from_message_id":0,"offset":0,"limit":100,"only_local":false])
+        let encrypted = history.items("messages").contains { message in
+            let content = message.obj("content")
+            let caption = content.obj("caption").str("text")
+            return caption.hasPrefix("tde1:") || caption.hasPrefix("tdk1:") ||
+                caption.hasPrefix("#teledrive-keybackup") || content.obj("document").str("file_name") == "teledrive.keybackup"
+        }
+        guard !encrypted else {
+            throw DriveFailure("На диске обнаружено шифрование. Восстановите ключ в настройках перед отправкой.")
+        }
+        checkedProtection.insert(chat)
+    }
+
+    fileprivate func openDriveFile(_ entry: DriveEntry) async throws -> URL {
+        let local = try await downloadDriveFile(entry.fileID)
+        guard entry.originalCaption.hasPrefix("tde1:") || entry.originalCaption.hasPrefix("tdk1:")
+        else { return local }
+        return try await DriveCrypto.open(local, name: entry.name, caption: entry.originalCaption, chat: entry.chatID)
+    }
+
+    fileprivate func canCreateDriveKey(_ chat: Int64) async throws -> Bool {
+        guard try await driveInfo(chat, writing: true) != nil else { return false }
+        let history = try await call(["@type":"getChatHistory","chat_id":chat,
+            "from_message_id":0,"offset":0,"limit":100,"only_local":false])
+        let page = history.items("messages")
+        // Require an uninterrupted look back to the creation of this group.
+        return page.contains { ["messageChatUpgradeFrom","messageSupergroupChatCreate"].contains($0.obj("content").str("@type")) }
+            && !page.contains { $0.obj("content").str("@type") == "messageDocument" }
+    }
+
+    fileprivate func keyBackup(_ chat: Int64) async throws -> URL {
+        guard try await driveInfo(chat) != nil else { throw DriveFailure("Нет доступа к диску.") }
+        for query in ["teledrive.keybackup", "#teledrive-keybackup"] {
+            let result = try await call(["@type":"searchChatMessages","query":query,"chat_id":chat,
+                "limit":50,"from_message_id":0,"offset":0,"filter":["@type":"searchMessagesFilterDocument"]])
+            for message in result.items("messages") {
+                let content = message.obj("content")
+                let document = content.obj("document")
+                guard document.str("file_name") == "teledrive.keybackup" ||
+                        content.obj("caption").str("text").hasPrefix("#teledrive-keybackup") else { continue }
+                let file = document.obj("document")
+                guard file.num("id") > 0, (1...1048576).contains(file.num("size")) else { continue }
+                return try await downloadDriveFile(file.num("id"))
+            }
+        }
+        throw DriveFailure("Резервная копия ключа не найдена на выбранном диске.")
+    }
+
+    func uploadBackup(_ url: URL, chat: Int64, topic: Int64, owner: String, retry: Bool = false) async throws -> Int64 {
+        guard !owner.isEmpty, topic > 0 else { throw DriveFailure("Не определена тема резервной копии.") }
+        let result = try await call(["@type":"getForumTopic","chat_id":chat,"forum_topic_id":topic])
+        let target = DriveTopic(result.obj("info"))
+        guard target.id == topic, !target.closed else { throw DriveFailure("Тема недоступна.") }
+        if retry {
+            // A background task can expire after Telegram accepted the file but before the receipt was persisted.
+            let page = try await call(["@type":"getForumTopicHistory", "chat_id":chat,
+                "forum_topic_id":topic, "from_message_id":0, "offset":0, "limit":50])
+            for message in page.items("messages") where message.flag("is_outgoing") && message.obj("sending_state").isEmpty {
+                let text = message.obj("content").obj("caption").str("text")
+                if let manifest = try? DriveCrypto.decode(text, chat: chat),
+                   manifest.str("id") == owner && message.num("id") > 0 { return message.num("id") }
+            }
+        }
+        let id = try await sendDriveFile(url, chat:chat, topic:target, owner:owner)
+        guard id > 0 else { throw DriveFailure("Telegram не подтвердил отправку.") }
+        return id
+    }
+
+    func removeBackup(chat: Int64, topic: Int64, message: Int64, owner: String) async throws {
+        guard message > 0, topic > 0, !owner.isEmpty, try await driveInfo(chat, writing:true) != nil
+        else { throw DriveFailure("Проверьте доступ к альбому.") }
+        let msg: TDObject
+        do {
+            msg = try await call(["@type":"getMessage","chat_id":chat,"message_id":message])
+        } catch let error as NSError where error.code == 404 { return }
+        let content = msg.obj("content")
+        guard msg.num("chat_id") == chat, msg.num("id") == message, msg.flag("is_outgoing"),
+              msg.obj("topic_id").num("forum_topic_id") == topic,
+              content.str("@type") == "messageDocument" else {
+            throw DriveFailure("Не удалось подтвердить принадлежность копии.")
+        }
+        let caption = content.obj("caption").str("text")
+        var data = try DriveCrypto.decode(caption, chat:chat)
+        guard data.str("id") == owner, data.num("pc") <= 1 else {
+            throw DriveFailure("Копия была заменена. Файл сохранён.")
+        }
+        if data.num("tr") > 0 { return }
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        data["tr"] = now
+        data["mt"] = now
+        let text = try DriveCrypto.encode(data, like:caption, chat:chat)
+        try Task.checkCancellation()
+        _ = try await call(["@type":"editMessageCaption","chat_id":chat,"message_id":message,
+            "caption":["@type":"formattedText","text":text],"show_caption_above_media":false])
+    }
+
+    func removeEmptyAlbum(chat: Int64, topic: Int64) async throws -> Bool {
+        guard topic > 1, try await driveInfo(chat, writing:true) != nil else { return false }
+        do {
+            let page = try await call(["@type":"getForumTopicHistory", "chat_id":chat,
+                "forum_topic_id":topic, "from_message_id":0, "offset":0, "limit":2])
+            // Never remove a topic holding even a single recoverable trash item.
+            guard page.items("messages").allSatisfy({ $0.obj("content").str("@type") == "messageForumTopicCreated" })
+            else { return false }
+            let result = try await call(["@type":"getForumTopic","chat_id":chat,"forum_topic_id":topic])
+            let info = result.obj("info")
+            guard info.num("forum_topic_id") == topic, !info.flag("is_general"),
+                  info.str("name").hasPrefix("📁 "), result["draft_message"] == nil,
+                  result.obj("last_message").obj("content").str("@type") == "messageForumTopicCreated" else { return false }
+            try Task.checkCancellation()
+            _ = try await call(["@type":"deleteForumTopic","chat_id":chat,"forum_topic_id":topic])
+            return true
+        } catch let error as NSError where error.code == 404 { return true }
+    }
+}
+
+struct CryptoPanel: View {
+    @State private var allowedDrive: Int64?
+    @ObservedObject var client: TDClient
+    @AppStorage(driveKey) private var selected = 0
+
+    var body: some View {
+        if selected == 0 || client.state != "authorizationStateReady" {
+            ContentUnavailableView("Выберите диск", systemImage:"lock.icloud",
+                description:Text("Войдите в Telegram и выберите диск в «Коллекциях»."))
+        } else {
+            let id = Int64(selected)
+            DriveCryptoSettings(chat:id, backup: { try await client.keyBackup(id) }, allowCreation: allowedDrive == id)
+                .id(id).task(id:id) {
+                    allowedDrive = nil
+                    if (try? await client.canCreateDriveKey(id)) == true { allowedDrive = id }
+                }
         }
     }
 }

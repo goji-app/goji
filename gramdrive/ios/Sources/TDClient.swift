@@ -7,6 +7,7 @@ import UIKit
     @Published var state = "starting"
     @Published var errorMessage = ""
     @Published var hint = ""
+    var checkedProtection = Set<Int64>()
     private let id = td_create_client_id()
     private var waiting: [String: CheckedContinuation<JSON, Error>] = [:]
     private var resumeAfter = UserDefaults.standard.object(forKey: "telegram.resumeAfter") as? Date ?? .distantPast
@@ -116,7 +117,7 @@ import UIKit
                 "files_directory":dir.appending(path:"media").path, "use_file_database":true,
                 "use_chat_info_database":true, "use_message_database":true, "use_secret_chats":false,
                 "use_test_dc":false, "system_language_code":"ru", "device_model":"iPhone",
-                "system_version":UIDevice.current.systemVersion, "application_version":"1.9.1"]
+                "system_version":UIDevice.current.systemVersion, "application_version":"1.9.2"]
             request.merge(info) { _, b in b }
             _ = try await call(request)
         } catch { errorMessage = error.localizedDescription }

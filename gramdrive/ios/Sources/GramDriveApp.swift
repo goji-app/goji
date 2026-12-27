@@ -1,44 +1,64 @@
 import SwiftUI
 import LocalAuthentication
 
-@main struct GramDriveApp: App {
-    @StateObject private var client = TDClient()
+@main @MainActor struct GramDriveApp: App {
+    @StateObject private var client: TDClient
+    private let sync: BackgroundSync
+    @AppStorage("backup.auto") private var automatic = false
+    @AppStorage("backup.backgroundConsent") private var consent = false
     @AppStorage("appearance") private var appearance = 0
     @AppStorage("protect") private var protect = false
     @Environment(\.scenePhase) private var phase
     @State private var unlocked = false
-    init() { installBrand() }
+    init() {
+        installBrand()
+        let client = TDClient()
+        _client = StateObject(wrappedValue: client)
+        sync = BackgroundSync(client: client)
+    }
     @State private var authError = ""
 
     var body: some Scene {
         WindowGroup {
             ZStack {
-                if !protect || unlocked { Home(client: client, settings: AnyView(
+                if !protect || unlocked { Home(client: client, backup: sync.backup, settings: AnyView(
                         Form {
-                            Section("Оформление") {
-                                Picker("Тема", selection: $appearance) {
-                                    Text("Системная").tag(0)
-                                    Text("Светлая").tag(1)
-                                    Text("Тёмная").tag(2)
+                            Section("РћС„РѕСЂРјР»РµРЅРёРµ") {
+                                Picker("РўРµРјР°", selection: $appearance) {
+                                    Text("РЎРёСЃС‚РµРјРЅР°СЏ").tag(0)
+                                    Text("РЎРІРµС‚Р»Р°СЏ").tag(1)
+                                    Text("РўС‘РјРЅР°СЏ").tag(2)
                                 }
                             }
-                            Section("Конфиденциальность") {
-                                Toggle("Блокировка приложения", isOn: Binding(get: { protect }, set: { enabled in
+                            Section("РљРѕРЅС„РёРґРµРЅС†РёР°Р»СЊРЅРѕСЃС‚СЊ") {
+                                NavigationLink("РЁРёС„СЂРѕРІР°РЅРёРµ РґРёСЃРєР°") { CryptoPanel(client: client) }
+                                Toggle("Р‘Р»РѕРєРёСЂРѕРІРєР° РїСЂРёР»РѕР¶РµРЅРёСЏ", isOn: Binding(get: { protect }, set: { enabled in
                                     if enabled { unlock(enable: true) } else { protect = false }
                                 }))
                                 if !authError.isEmpty { Text(authError).foregroundStyle(.red) }
                             }
-                            LabeledContent("GramDrive", value: "1.9.1")
-                        }.navigationTitle("Настройки")
+                            LabeledContent("GramDrive", value: "1.9.2")
+                        }.navigationTitle("РќР°СЃС‚СЂРѕР№РєРё")
                 ))
                 }
                 if protect && (!unlocked || phase != .active) {
                     Color(uiColor: .systemBackground).ignoresSafeArea()
-                    Button("Разблокировать", systemImage: "lock.fill") { unlock(enable: false) }
+                    Button("Р Р°Р·Р±Р»РѕРєРёСЂРѕРІР°С‚СЊ", systemImage: "lock.fill") { unlock(enable: false) }
                         .buttonStyle(.borderedProminent)
                 }
             }
-            .onChange(of: phase) { _, value in if value == .background { unlocked = false } }
+            .onChange(of: phase, initial: true) { _, value in
+                if value == .background { unlocked = false }
+                sync.sceneChanged(value, accessible: !protect || unlocked)
+            }
+            .onChange(of: !protect || unlocked) { _, accessible in
+                sync.sceneChanged(phase, accessible: accessible)
+            }
+            .onChange(of: consent) { _, _ in sync.preferencesChanged() }
+            .onChange(of: automatic) { _, _ in sync.preferencesChanged() }
+            .onChange(of: client.state) { _, state in
+                if state == "authorizationStateReady" { sync.telegramReady() }
+            }
             .preferredColorScheme(appearance == 0 ? nil : appearance == 1 ? .light : .dark)
             .tint(Color.coral)
         }
@@ -47,7 +67,7 @@ import LocalAuthentication
     private func unlock(enable: Bool) {
         Task { @MainActor in
             do {
-                let success = try await LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Доступ к GramDrive")
+                let success = try await LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Р”РѕСЃС‚СѓРї Рє GramDrive")
                 unlocked = success
                 if enable && success { protect = true }
                 authError = ""
@@ -63,8 +83,8 @@ struct SignIn: View {
     @State private var busy = false
     private var step: String { String(client.state.dropFirst("authorizationStateWait".count)) }
     private var prompts: [String:String] {
-        ["PhoneNumber":"Номер телефона с кодом страны", "Password":"Пароль двухэтапной проверки",
-         "EmailAddress":"Почта", "EmailCode":"Код из письма", "Code":"Код Telegram"]
+        ["PhoneNumber":"РќРѕРјРµСЂ С‚РµР»РµС„РѕРЅР° СЃ РєРѕРґРѕРј СЃС‚СЂР°РЅС‹", "Password":"РџР°СЂРѕР»СЊ РґРІСѓС…СЌС‚Р°РїРЅРѕР№ РїСЂРѕРІРµСЂРєРё",
+         "EmailAddress":"РџРѕС‡С‚Р°", "EmailCode":"РљРѕРґ РёР· РїРёСЃСЊРјР°", "Code":"РљРѕРґ Telegram"]
     }
 
     var body: some View {
@@ -72,11 +92,11 @@ struct SignIn: View {
             VStack(alignment: .leading, spacing: 18) {
                 Horizon()
                 Text("GramDrive").font(.largeTitle.bold())
-                Text("Подключите Telegram для доступа к дискам. Медиа и файлы iPhone доступны без входа.")
+                Text("РџРѕРґРєР»СЋС‡РёС‚Рµ Telegram РґР»СЏ РґРѕСЃС‚СѓРїР° Рє РґРёСЃРєР°Рј. РњРµРґРёР° Рё С„Р°Р№Р»С‹ iPhone РґРѕСЃС‚СѓРїРЅС‹ Р±РµР· РІС…РѕРґР°.")
                     .foregroundStyle(.secondary)
                 Group {
                     if step == "TdlibParameters" {
-                        Link("Получить API ID и API Hash", destination: URL(string:"https://my.telegram.org/apps")!)
+                        Link("РџРѕР»СѓС‡РёС‚СЊ API ID Рё API Hash", destination: URL(string:"https://my.telegram.org/apps")!)
                         TextField("API ID", text: $apiID).keyboardType(.numberPad)
                         SecureField("API Hash", text: $value)
                     } else if let title = prompts[step] {
@@ -90,13 +110,13 @@ struct SignIn: View {
                     } else if client.state == "starting" {
                         ProgressView()
                     } else {
-                        Text("Завершите регистрацию в официальном приложении Telegram.")
+                        Text("Р—Р°РІРµСЂС€РёС‚Рµ СЂРµРіРёСЃС‚СЂР°С†РёСЋ РІ РѕС„РёС†РёР°Р»СЊРЅРѕРј РїСЂРёР»РѕР¶РµРЅРёРё Telegram.")
                     }
                 }.textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled()
                 if !client.errorMessage.isEmpty { Text(client.errorMessage).foregroundStyle(.red) }
                 if prompts[step] != nil || step == "TdlibParameters" {
                     Button { Task { await submit() } } label: {
-                        Text(busy ? "Подключение…" : "Продолжить").frame(maxWidth: .infinity)
+                        Text(busy ? "РџРѕРґРєР»СЋС‡РµРЅРёРµвЂ¦" : "РџСЂРѕРґРѕР»Р¶РёС‚СЊ").frame(maxWidth: .infinity)
                     }.buttonStyle(.borderedProminent).controlSize(.large).disabled(busy || value.isEmpty)
                 }
             }.padding(24)
