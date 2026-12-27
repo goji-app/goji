@@ -12,6 +12,7 @@ xcrun simctl privacy "$device" grant photos "$bundle"
 for entry in welcome:-1 collections:2 photos:0 files:3 search:1 dark:2; do
     name=${entry%:*}
     tab=${entry#*:}
+    if [[ "$name" == photos ]]; then xcrun simctl privacy "$device" grant photos "$bundle"; fi
     if [[ "$name" == dark ]]; then xcrun simctl ui "$device" appearance dark; fi
     SIMCTL_CHILD_GRAM_PREVIEW_TAB="$tab" xcrun simctl launch --terminate-running-process "$device" "$bundle" -AppleLanguages '(ru)' -AppleLocale ru_RU
     sleep 10
