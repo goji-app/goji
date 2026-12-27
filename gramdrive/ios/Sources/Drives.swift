@@ -59,10 +59,12 @@ private struct DriveEntry: Identifiable {
     let chatID: Int64
     let partCount: Int64
     let fileKey: String
+    let hidden: Bool
+    let archived: Bool
     let favorite: Bool
     let trashed: Int64
 
-    init?(_ message: TDObject, trash: Bool = false) {
+    init?(_ message: TDObject, trash: Bool = false, section: String = "") {
         let content = message.obj("content")
         guard message.flag("can_be_saved"), !content.flag("is_secret"),
               message.obj("sending_state").isEmpty, message.obj("self_destruct_type").isEmpty else { return nil }
@@ -72,11 +74,16 @@ private struct DriveEntry: Identifiable {
         var manifest = TDObject()
         if ["td1:", "tde1:", "tdk1:"].contains(where: { caption.hasPrefix($0) }) {
             guard let metadata = try? DriveCrypto.decode(caption, chat: chatID),
-                  !metadata.flag("hd"), !metadata.flag("ar"), metadata.num("pi") == 0 else { return nil }
+                  metadata.num("pi") == 0 else { return nil }
             manifest = metadata
         }
         partCount = manifest.num("pc")
         fileKey = manifest.str("id")
+        hidden = manifest.flag("hd")
+        archived = manifest.flag("ar")
+        if !trash {
+            guard hidden == (section == "hidden"), hidden || archived == (section == "archived") else { return nil }
+        }
         favorite = manifest.flag("fv")
         trashed = manifest.num("tr")
         guard (trashed > 0) == trash else { return nil }
@@ -446,6 +453,8 @@ private struct DriveAlbums: View {
     let client: TDClient
     let drive: Drive
     @AppStorage(driveKey) private var selected = 0
+    @State private var addingAlbum = false
+    @State private var albumName = ""
     @State private var topics: [DriveTopic] = []
     @State private var busy = false
     @State private var error = ""
@@ -478,6 +487,22 @@ private struct DriveAlbums: View {
             }
         }
         .navigationTitle(drive.name)
+        .toolbar {
+            Button("Новый альбом",systemImage:"folder.badge.plus") { albumName = ""; addingAlbum = true }
+                .disabled(busy || drive.legacy)
+        }
+        .alert("Новый альбом",isPresented:$addingAlbum) {
+            TextField("Название",text:$albumName)
+            Button("Создать") {
+                Task {
+                    do {
+                        _ = try await client.ensureAlbum(albumName,chat:drive.id)
+                        await load()
+                    } catch { self.error = error.localizedDescription }
+                }
+            }.disabled(albumName.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            Button("Отмена",role:.cancel) {}
+        }
         .task { await load() }
         .refreshable { await load() }
     }
@@ -500,7 +525,9 @@ private struct DriveFiles: View {
     @State private var cursor: Int64 = 0
     @State private var operation = ""
     @State private var error = ""
+    @State private var editing: DriveEntry?
     @State private var preview: URL?
+    @AppStorage("cloud.sort") private var sort = 0
     @State private var importing = false
 
     var body: some View {
@@ -510,7 +537,7 @@ private struct DriveFiles: View {
             if files.isEmpty && operation.isEmpty && error.isEmpty {
                 ContentUnavailableView("Файлов пока нет", systemImage: "folder")
             }
-            ForEach(files) { file in
+            ForEach(CloudOrder.sorted(files,by:sort)) { file in
                 Button { Task { await open(file) } } label: {
                     HStack(spacing: 14) {
                         Image(systemName: file.symbol).font(.title2).frame(width: 32)
@@ -527,7 +554,7 @@ private struct DriveFiles: View {
                 .disabled(!operation.isEmpty)
                 .contextMenu {
                     if !drive.legacy {
-                        CloudActions(client:client, chat:drive.id, file:file, error:$error) { await load() }
+                        CloudActions(editing:$editing, client:client, chat:drive.id, file:file, error:$error) { await load() }
                     }
                 }
             }
@@ -537,6 +564,7 @@ private struct DriveFiles: View {
         }
         .navigationTitle(topic?.name ?? drive.name)
         .toolbar {
+            CloudOrder(sort:$sort)
             if let topic, !topic.closed {
                 Button("Загрузить", systemImage: "square.and.arrow.up") { importing = true }
                     .disabled(!operation.isEmpty)
@@ -548,6 +576,9 @@ private struct DriveFiles: View {
             case .success(let url): Task { await upload(url, to: topic) }
             case .failure(let failure): error = failure.localizedDescription
             }
+        }
+        .sheet(item:$editing) { file in
+            CloudDetails(client:client,file:file) { await load() }
         }
         .quickLookPreview($preview)
         .onChange(of: preview) { old, new in
@@ -630,6 +661,12 @@ struct CloudCollection: View {
     }
 }
 
+struct CloudShelf: View {
+    let client: TDClient
+    let section: String
+    var body: some View { CloudBrowser(client:client, media:false, section:section) }
+}
+
 private struct CloudBrowser: View {
     let client: TDClient
     let media: Bool
@@ -645,10 +682,14 @@ private struct CloudBrowser: View {
     @State private var busy = false
     @State private var downloading = false
     @State private var error = ""
+    @State private var editing: DriveEntry?
     @State private var preview: URL?
+    @State private var erase: DriveEntry?
     @State private var generation = UUID()
 
+    @AppStorage("cloud.sort") private var sort = 0
     private var visible: [DriveEntry] {
+        let entries = CloudOrder.sorted(self.entries, by:sort)
         switch category {
         case "Фото": return entries.filter { $0.symbol == "photo" }
         case "Видео": return entries.filter { $0.symbol == "film" }
@@ -685,8 +726,21 @@ private struct CloudBrowser: View {
                 }
             }.padding()
         }
-        .navigationTitle(section == "trash" ? "Корзина" : section == "favorites" ? "Избранное" : media ? "В облаке" : "Поиск")
+        .navigationTitle(section == "hidden" ? "Скрытые" : section == "archived" ? "Архив" : section == "trash" ? "Корзина" : section == "favorites" ? "Избранное" : media ? "В облаке" : "Поиск")
+        .confirmationDialog("Удалить навсегда из Telegram?",isPresented:Binding(
+            get:{ erase != nil },set:{ if !$0 { erase = nil } }),titleVisibility:.visible,presenting:erase) { file in
+            Button("Удалить навсегда",role:.destructive) {
+                Task {
+                    do { try await client.eraseTrashed(file); await load() }
+                    catch { self.error = error.localizedDescription }
+                }
+            }
+        } message: { file in Text(file.name + " и все его части будут удалены без возможности восстановления.") }
+        .toolbar { CloudOrder(sort:$sort) }
         .searchable(text: $query, prompt: "Поиск по диску")
+        .sheet(item:$editing) { file in
+            CloudDetails(client:client,file:file) { await load() }
+        }
         .quickLookPreview($preview)
         .onChange(of: preview) { old, new in
             if let old, old != new { DriveCrypto.cleanup(old) }
@@ -732,6 +786,9 @@ private struct CloudBrowser: View {
                         Text("До истечения 30 дней: " + String(max(0,Int(ceil(expiry.timeIntervalSinceNow / 86400)))))
                             .font(.caption).foregroundStyle(.secondary)
                         actions(file)
+                        if !file.fileKey.isEmpty && choices.first(where:{ $0.id == chat })?.legacy == false {
+                            Button("Удалить навсегда",systemImage:"trash.slash",role:.destructive) { erase = file }
+                        }
                     }
                     Divider()
                 }
@@ -741,7 +798,7 @@ private struct CloudBrowser: View {
 
     @ViewBuilder private func actions(_ file: DriveEntry) -> some View {
         if choices.first(where: { $0.id == chat })?.legacy == false {
-            CloudActions(client: client, chat: chat, file: file, error: $error) { await load() }
+            CloudActions(editing:$editing, client: client, chat: chat, file: file, error: $error) { await load() }
         }
     }
 
@@ -785,7 +842,7 @@ private struct CloudBrowser: View {
             let next = page.last?.num("id") ?? 0
             cursor = next == cursor ? 0 : next
             var seen = Set(entries.map(\.id))
-            for file in page.compactMap({ DriveEntry($0, trash: section == "trash") }) {
+            for file in page.compactMap({ DriveEntry($0, trash: section == "trash", section:section) }) {
                 if !text.isEmpty && !file.name.localizedCaseInsensitiveContains(text) { continue }
                 if section == "favorites" && !file.favorite { continue }
                 if media && !["photo", "film"].contains(file.symbol) { continue }
@@ -835,7 +892,34 @@ private struct CloudTile: View {
     }
 }
 
+private struct CloudOrder: View {
+    @Binding var sort: Int
+    var body: some View {
+        Menu {
+            Picker("Сортировка", selection:$sort) {
+                Text("Сначала новые").tag(0)
+                Text("Сначала старые").tag(1)
+                Text("По имени").tag(2)
+                Text("Сначала большие").tag(3)
+                Text("Сначала маленькие").tag(4)
+            }
+        } label: { Label("Сортировка",systemImage:"arrow.up.arrow.down") }
+    }
+    static func sorted(_ files:[DriveEntry], by sort:Int) -> [DriveEntry] {
+        files.sorted { a,b in
+            switch sort {
+            case 1: return a.id < b.id
+            case 2: return a.name.localizedStandardCompare(b.name) == .orderedAscending
+            case 3: return a.bytes > b.bytes
+            case 4: return a.bytes < b.bytes
+            default: return a.id > b.id
+            }
+        }
+    }
+}
+
 private struct CloudActions: View {
+    @Binding var editing: DriveEntry?
     let client: TDClient
     let chat: Int64
     let file: DriveEntry
@@ -843,10 +927,18 @@ private struct CloudActions: View {
     let refresh: @MainActor () async -> Void
 
     var body: some View {
+        if file.trashed == 0 {
+            Button("Сведения и копия офлайн",systemImage:"info.circle") { editing = file }
+        }
         if !file.fileKey.isEmpty {
             if file.trashed > 0 {
                 Button("Восстановить", systemImage: "arrow.uturn.backward") { update("tr") }
             } else {
+                Button("Переименовать",systemImage:"pencil") { editing = file }
+                Button(file.hidden ? "Показать" : "Скрыть", systemImage:"eye.slash") { update("hd") }
+                if !file.hidden {
+                    Button(file.archived ? "Извлечь из архива" : "В архив",systemImage:"archivebox") { update("ar") }
+                }
                 Button(file.favorite ? "Убрать из избранного" : "В избранное", systemImage:"star") { update("fv") }
                 Button("В корзину", systemImage:"trash", role:.destructive) { update("tr") }
             }
@@ -856,23 +948,7 @@ private struct CloudActions: View {
     private func update(_ field: String) {
         Task { @MainActor in
             do {
-                guard try await client.driveInfo(chat, writing:true) != nil else { throw DriveFailure("Нет доступа к диску.") }
-                let msg = try await client.call(["@type":"getMessage", "chat_id":chat, "message_id":file.id])
-                let content = msg.obj("content")
-                let caption = content.obj("caption")
-                guard let fresh = DriveEntry(msg, trash:file.trashed > 0), fresh.fileKey == file.fileKey,
-                      fresh.trashed == file.trashed, fresh.favorite == file.favorite,
-                      var data = try? DriveCrypto.decode(caption.str("text"), chat: chat)
-                else { throw DriveFailure("Файл изменился. Обновите список.") }
-                let now = Int64(Date().timeIntervalSince1970 * 1000)
-                if field == "fv" { data["fv"] = !file.favorite }
-                else if file.trashed > 0 { data.removeValue(forKey:"tr") }
-                else { data["tr"] = now }
-                data["mt"] = now
-                let text = try DriveCrypto.encode(data, like: caption.str("text"), chat: chat)
-                _ = try await client.call(["@type":"editMessageCaption","chat_id":chat,"message_id":file.id,
-                    "caption":["@type":"formattedText","text":text],
-                    "show_caption_above_media":content.flag("show_caption_above_media")])
+                try await client.editEntry(file, field:field)
                 await refresh()
             } catch { self.error = error.localizedDescription }
         }
@@ -1022,6 +1098,7 @@ struct CryptoPanel: View {
 }
 
 private struct RemotePiece {
+    let message: Int64
     let file: Int64
     let caption: String
 }
@@ -1077,12 +1154,12 @@ private struct RemotePiece {
         return first
     }
 
-    private func joinParts(_ entry: DriveEntry) async throws -> URL {
+    private func locateParts(_ entry: DriveEntry) async throws -> [Int:RemotePiece] {
         let layout = try FileParts(size:entry.bytes)
         let head = try DriveCrypto.decode(entry.originalCaption, chat:entry.chatID)
         guard !entry.fileKey.isEmpty, try layout.index(head) == 0 else { throw DriveFailure("Повреждена первая часть.") }
         let prefix = String(entry.originalCaption.prefix(while: { $0 != ":" })) + ":"
-        var parts = [0: RemotePiece(file:entry.fileID,caption:entry.originalCaption)]
+        var parts = [0: RemotePiece(message:entry.id,file:entry.fileID,caption:entry.originalCaption)]
         var cursor: Int64 = 0
         partProgress = "Поиск частей…"
         defer { partProgress = "" }
@@ -1100,7 +1177,7 @@ private struct RemotePiece {
                       let m = try? DriveCrypto.decode(caption,chat:entry.chatID), m.str("id") == entry.fileKey,
                       let i = try? layout.index(m), i > 0, parts[i] == nil else { continue }
                 let id = content.obj("document").obj("document").num("id")
-                if id > 0 { parts[i] = RemotePiece(file:id,caption:caption) }
+                if id > 0 { parts[i] = RemotePiece(message:msg.num("id"),file:id,caption:caption) }
             }
             let next = messages.last?.num("id") ?? 0
             if next <= 0 || (cursor > 0 && next >= cursor) { break }
@@ -1110,6 +1187,33 @@ private struct RemotePiece {
         guard parts.count == layout.count else {
             throw DriveFailure("Найдено частей: \(parts.count) из \(layout.count). Проверьте диск и повторите.")
         }
+        return parts
+    }
+
+    fileprivate func eraseTrashed(_ entry: DriveEntry) async throws {
+        let chat = entry.chatID
+        guard entry.trashed > 0, !entry.fileKey.isEmpty, try await driveInfo(chat,writing:true) != nil
+        else { throw DriveFailure("Нет доступа к корзине.") }
+        var ids = [entry.id]
+        if entry.partCount > 1 {
+            let pieces = try await locateParts(entry)
+            ids = pieces.keys.sorted(by:>).compactMap { pieces[$0]?.message }
+        }
+        guard ids.count <= 100, Set(ids).count == ids.count, ids.allSatisfy({ $0 > 0 }) else {
+            throw DriveFailure("Не удалось безопасно удалить комплект частей.")
+        }
+        let current = try await call(["@type":"getMessage","chat_id":chat,"message_id":entry.id])
+        guard let fresh = DriveEntry(current,trash:true), fresh.originalCaption == entry.originalCaption else {
+            throw DriveFailure("Содержимое корзины изменилось. Обновите список.")
+        }
+        _ = try await call(["@type":"deleteMessages","chat_id":chat,"message_ids":ids,"revoke":true])
+    }
+
+    private func joinParts(_ entry: DriveEntry) async throws -> URL {
+        let layout = try FileParts(size:entry.bytes)
+        let head = try DriveCrypto.decode(entry.originalCaption,chat:entry.chatID)
+        let parts = try await locateParts(entry)
+        defer { partProgress = "" }
         let leaf = (entry.name as NSString).lastPathComponent
         guard !["",".","..","/"].contains(leaf), !leaf.utf8.contains(0) else { throw DriveFailure("Недопустимое имя.") }
         let folder = DriveCrypto.previews.appendingPathComponent(UUID().uuidString,isDirectory:true)
@@ -1142,4 +1246,89 @@ private struct TransferProgressLabel: View {
     @ObservedObject var client: TDClient
     let fallback: String
     var body: some View { ProgressView(client.partProgress.isEmpty ? fallback : client.partProgress) }
+}
+
+@MainActor extension TDClient {
+    fileprivate func editEntry(_ file: DriveEntry, field: String, name: String = "") async throws {
+        let chat = file.chatID
+        guard try await driveInfo(chat, writing:true) != nil else { throw DriveFailure("Нет доступа к диску.") }
+        let msg = try await call(["@type":"getMessage", "chat_id":chat, "message_id":file.id])
+        let content = msg.obj("content")
+        let caption = content.obj("caption")
+        guard let fresh = DriveEntry(msg, trash:file.trashed > 0, section:file.hidden ? "hidden" : file.archived ? "archived" : ""), fresh.fileKey == file.fileKey,
+              fresh.originalCaption == file.originalCaption, fresh.favorite == file.favorite,
+              var data = try? DriveCrypto.decode(caption.str("text"), chat: chat)
+        else { throw DriveFailure("Файл изменился. Обновите список.") }
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        if field == "n" {
+            guard !name.isEmpty, ![".","..","teledrive.keybackup","teledrive.folders.json"].contains(name),
+                  name.utf8.count <= 255, !name.contains("/"), !name.contains(":"), !name.utf8.contains(0)
+            else { throw DriveFailure("Недопустимое имя.") }
+            data["n"] = name
+        }
+        else if field == "hd" { data["hd"] = !file.hidden }
+        else if field == "ar" { data["ar"] = !file.archived }
+        else if field == "fv" { data["fv"] = !file.favorite }
+        else if file.trashed > 0 { data.removeValue(forKey:"tr") }
+        else { data["tr"] = now }
+        data["mt"] = now
+        let text = try DriveCrypto.encode(data, like: caption.str("text"), chat: chat)
+        _ = try await call(["@type":"editMessageCaption","chat_id":chat,"message_id":file.id,
+            "caption":["@type":"formattedText","text":text],
+            "show_caption_above_media":content.flag("show_caption_above_media")])
+    }
+}
+
+private struct CloudDetails: View {
+    let client: TDClient
+    let file: DriveEntry
+    let refresh: @MainActor () async -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var status = ""
+    @State private var busy = false
+    @State private var confirm = false
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Файл") {
+                    TextField("Название",text:$name).disabled(file.fileKey.isEmpty || busy)
+                    LabeledContent("Размер",value:ByteCountFormatter.string(fromByteCount:file.bytes,countStyle:.file))
+                    LabeledContent("Частей",value:String(max(1,file.partCount)))
+                    if !file.fileKey.isEmpty {
+                        Button("Сохранить имя") { run(true) }.disabled(busy || name == file.name)
+                    }
+                }
+                Button("Сохранить офлайн",systemImage:"arrow.down.circle") { confirm = true }.disabled(busy)
+                if busy { TransferProgressLabel(client:client,fallback:"Обработка файла") }
+                if !status.isEmpty { Text(status) }
+            }
+            .navigationTitle("Сведения")
+            .toolbar { Button("Готово") { dismiss() }.disabled(busy) }
+            .onAppear { name = file.name }
+            .alert("Сохранить локальную копию?",isPresented:$confirm) {
+                Button("Сохранить") { run(false) }
+                Button("Отмена",role:.cancel) {}
+            } message: { Text("В разделе «Офлайн» останется независимая расшифрованная копия, даже после удаления из Telegram или выхода из аккаунта.") }
+        }.interactiveDismissDisabled(busy)
+    }
+    private func run(_ rename: Bool) {
+        busy = true
+        status = ""
+        Task { @MainActor in
+            defer { busy = false }
+            do {
+                if rename {
+                    try await client.editEntry(file,field:"n",name:name.trimmingCharacters(in:.whitespacesAndNewlines))
+                    await refresh()
+                    dismiss()
+                } else {
+                    let url = try await client.openDriveFile(file)
+                    defer { DriveCrypto.cleanup(url) }
+                    try await saveOfflineCopy(url,name:file.name)
+                    status = "Сохранено в «Офлайн»"
+                }
+            } catch { status = error.localizedDescription }
+        }
+    }
 }

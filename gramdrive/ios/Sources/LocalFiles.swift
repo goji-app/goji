@@ -12,6 +12,7 @@ private struct LocalItem: Identifiable, Codable, Hashable {
     var deletedAt: Date?
     var addedAt: Date?
     var bytes: Int?
+    var offline: Bool?
 
     var expiresAt: Date? { deletedAt?.addingTimeInterval(30 * 86_400) }
     var symbol: String {
@@ -35,6 +36,7 @@ private enum LocalOrder: String, CaseIterable {
 
 private enum LocalDestination: Hashable {
     case folder(UUID)
+    case offline
     case favorites
     case trash
     case search
@@ -127,6 +129,7 @@ private final class LocalLibrary: ObservableObject {
             if destination == .trash { return item.deletedAt != nil }
             guard isVisible(item) else { return false }
             switch destination {
+            case .offline: return item.offline == true
             case .favorites: return item.favorite
             case .search: return true
             case .folder(let id): return item.parent == id
@@ -148,7 +151,7 @@ private final class LocalLibrary: ObservableObject {
     }
 
     private func validate(_ name: String, parent: UUID?, excluding: UUID? = nil) throws {
-        guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains(":") else {
+        guard !name.isEmpty, name != ".", name != "..", !name.utf8.contains(0), !name.contains("/"), !name.contains(":") else {
             throw LocalLibraryError.invalidName
         }
         if let parent {
@@ -213,6 +216,69 @@ private final class LocalLibrary: ObservableObject {
             }
         }
         if !failures.isEmpty { error = failures.joined(separator: "\n") }
+    }
+
+    func saveOffline(_ source: URL, name: String) async throws {
+        load()
+        guard ready, !importing else { throw LocalLibraryError.unavailable }
+        try validate(name, parent:nil)
+        var item = LocalItem(id:UUID(), name:name, parent:nil, isFolder:false, addedAt:Date(), offline:true)
+        let target = url(for:item)
+        let directory = target.deletingLastPathComponent()
+        do {
+            try await Task.detached {
+                let fm = FileManager.default
+                try fm.createDirectory(at:directory,withIntermediateDirectories:true,
+                    attributes:[.protectionKey:FileProtectionType.complete])
+                var folder = directory
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                try folder.setResourceValues(values)
+                try fm.copyItem(at:source,to:target)
+                try fm.setAttributes([.protectionKey:FileProtectionType.complete],ofItemAtPath:target.path)
+            }.value
+            try validate(name,parent:nil)
+            item.bytes = try target.resourceValues(forKeys:[.fileSizeKey]).fileSize
+            var next = items
+            next[item.id] = item
+            try commit(next)
+        } catch {
+            try? FileManager.default.removeItem(at:directory)
+            throw error
+        }
+    }
+
+    func saveNote(_ existing: LocalItem?, parent: UUID?, name: String, text: String, original: String) throws {
+        let data = Data(text.utf8)
+        guard data.count <= 2097152 else { throw CocoaError(.fileReadTooLarge) }
+        var item: LocalItem
+        if let existing {
+            guard let fresh = items[existing.id], fresh == existing, isVisible(fresh),
+                  try Data(contentsOf:url(for:fresh)) == Data(original.utf8)
+            else { throw LocalLibraryError.unavailable }
+            item = fresh
+        } else {
+            guard !name.isEmpty else { throw LocalLibraryError.invalidName }
+            let title = ["txt","md"].contains((name as NSString).pathExtension.lowercased()) ? name : name + ".txt"
+            try validate(title,parent:parent)
+            item = LocalItem(id:UUID(),name:title,parent:parent,isFolder:false,addedAt:Date())
+        }
+        let target = url(for:item)
+        let dir = target.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+        do {
+            try data.write(to:target,options:[.atomic,.completeFileProtection])
+            item.bytes = data.count
+            var next = items
+            next[item.id] = item
+            try commit(next)
+        } catch {
+            if existing == nil { try? FileManager.default.removeItem(at:dir) }
+            else if (try? Data(contentsOf:target)) == data {
+                try? Data(original.utf8).write(to:target,options:[.atomic,.completeFileProtection])
+            }
+            throw error
+        }
     }
 
     func rename(_ id: UUID, to input: String) {
@@ -332,6 +398,7 @@ struct LocalFiles: View {
 
     init(start: String = "") {
         switch start {
+        case "offline": self.start = .offline
         case "favorites": self.start = .favorites
         case "trash": self.start = .trash
         case "search": self.start = .search
@@ -355,6 +422,8 @@ private struct LocalDirectory: View {
     @State private var query = ""
     @State private var preview: URL?
     @State private var picking = false
+    @State private var note: LocalItem?
+    @State private var writing = false
     @State private var creating = false
     @State private var folderName = ""
     @State private var permanent: [LocalItem] = []
@@ -375,6 +444,7 @@ private struct LocalDirectory: View {
 
     private var title: String {
         switch destination {
+        case .offline: return "Офлайн"
         case .favorites: return "Избранное"
         case .trash: return "Корзина"
         case .search: return "Поиск"
@@ -482,6 +552,7 @@ private struct LocalDirectory: View {
             case .failure(let error): library.error = error.localizedDescription
             }
         }
+        .sheet(isPresented:$writing) { NoteEditor(library:library,item:note,parent:folder) }
         .alert("Новая папка", isPresented: $creating) {
             TextField("Название", text: $folderName)
             Button("Создать") { library.createFolder(folderName, parent: folder) }
@@ -536,6 +607,7 @@ private struct LocalDirectory: View {
                         ProgressView()
                     } else {
                         Menu {
+                            Button("Новая заметка",systemImage:"square.and.pencil") { note = nil; writing = true }
                             Button("Импортировать", systemImage: "square.and.arrow.down") { picking = true }
                             Button("Новая папка", systemImage: "folder.badge.plus") {
                                 folderName = ""
@@ -609,6 +681,9 @@ private struct LocalDirectory: View {
     }
 
     @ViewBuilder private func commands(_ item: LocalItem) -> some View {
+        if !item.isFolder && ["txt","md"].contains((item.name as NSString).pathExtension.lowercased()) {
+            Button("Изменить текст",systemImage:"square.and.pencil") { note = item; writing = true }
+        }
         Button("Выбрать", systemImage: "checkmark.circle") {
             selecting = true
             selection = [item.id]
@@ -777,5 +852,56 @@ private struct LocalMovePicker: View {
                 .disabled(selected.allSatisfy { $0.parent == parent })
                 .padding()
         }
+    }
+}
+
+@MainActor func saveOfflineCopy(_ url: URL, name: String) async throws {
+    try await LocalLibrary.shared.saveOffline(url,name:name)
+}
+
+@MainActor private struct NoteEditor: View {
+    let library: LocalLibrary
+    let item: LocalItem?
+    let parent: UUID?
+    @Environment(\.dismiss) private var dismiss
+    @State private var title = ""
+    @State private var text = ""
+    @State private var original = ""
+    @State private var ready = false
+    @State private var error = ""
+
+    var body: some View {
+        NavigationStack {
+            VStack {
+                if item == nil { TextField("Название",text:$title).font(.headline) }
+                if !error.isEmpty { Text(error).foregroundStyle(.red) }
+                TextEditor(text:$text).disabled(!ready)
+                Text("\(text.count) симв.").font(.caption).foregroundStyle(.secondary)
+            }.padding()
+            .navigationTitle(item?.name ?? "Заметка")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction) { Button("Отмена") { dismiss() } }
+                ToolbarItem(placement:.confirmationAction) {
+                    Button("Сохранить") {
+                        do {
+                            try library.saveNote(item,parent:parent,name:title.trimmingCharacters(in:.whitespacesAndNewlines),text:text,original:original)
+                            dismiss()
+                        } catch { self.error = error.localizedDescription }
+                    }.disabled(!ready)
+                }
+            }
+            .task {
+                if let item {
+                    let url = library.url(for:item)
+                    guard let size = try? url.resourceValues(forKeys:[.fileSizeKey]).fileSize,
+                          size <= 2097152, let value = try? String(contentsOf:url,encoding:.utf8)
+                    else { error = "Поддерживается текст UTF-8 до 2 МиБ."; return }
+                    original = value
+                    text = value
+                }
+                ready = true
+            }
+        }.interactiveDismissDisabled(text != original)
     }
 }
