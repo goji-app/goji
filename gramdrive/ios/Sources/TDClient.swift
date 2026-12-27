@@ -7,6 +7,7 @@ import UIKit
     @Published var state = "starting"
     @Published var errorMessage = ""
     @Published var hint = ""
+    @Published var partProgress = ""
     var checkedProtection = Set<Int64>()
     private let id = td_create_client_id()
     private var waiting: [String: CheckedContinuation<JSON, Error>] = [:]
@@ -51,7 +52,7 @@ import UIKit
         return try await withCheckedThrowingContinuation { continuation in
             waiting[key] = continuation
             td_send(id, json)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 180) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + (request["@type"] as? String == "downloadFile" ? 7200 : 180)) { [weak self] in
                 self?.waiting.removeValue(forKey: key)?.resume(throwing: URLError(.timedOut))
             }
         }
@@ -117,7 +118,7 @@ import UIKit
                 "files_directory":dir.appending(path:"media").path, "use_file_database":true,
                 "use_chat_info_database":true, "use_message_database":true, "use_secret_chats":false,
                 "use_test_dc":false, "system_language_code":"ru", "device_model":"iPhone",
-                "system_version":UIDevice.current.systemVersion, "application_version":"1.9.2"]
+                "system_version":UIDevice.current.systemVersion, "application_version":"1.9.3"]
             request.merge(info) { _, b in b }
             _ = try await call(request)
         } catch { errorMessage = error.localizedDescription }

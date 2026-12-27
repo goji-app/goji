@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 dir="$PWD/build/compatibility"
 mkdir -p "$dir/Sources/GramDrive" "$dir/Tests/GramDriveTests"
-cp Sources/Ledger.swift Sources/DriveFormat.swift "$dir/Sources/GramDrive/"
+cp Sources/FileParts.swift Sources/Ledger.swift Sources/DriveFormat.swift "$dir/Sources/GramDrive/"
 cp Tests/*.swift "$dir/Tests/GramDriveTests/"
 cat > "$dir/Package.swift" <<'SWIFT'
 // swift-tools-version: 5.9

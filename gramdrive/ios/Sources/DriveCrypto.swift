@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 enum DriveCrypto {
     private static let service = "app.goji.gramdrive.file-key"
-    private static let previews = FileManager.default.temporaryDirectory.appendingPathComponent("DriveCryptoPreviews")
+    static let previews = FileManager.default.temporaryDirectory.appendingPathComponent("DriveCryptoPreviews")
     fileprivate static func preference(_ chat: Int64) -> String { "GramDrive.encryption.\(chat)" }
 
     private static func query(_ chat: Int64, own: Bool) -> [CFString: Any] {
@@ -56,6 +56,10 @@ enum DriveCrypto {
         guard own || caption.hasPrefix("tde1:") else { throw CryptoFailure() }
         let encoded = try DriveFormat.encodePayload(data, key: key(chat, own: own))
         return (own ? "tdk1:" : "tde1:") + encoded
+    }
+
+    static func mode(_ chat: Int64) -> String {
+        UserDefaults.standard.string(forKey: preference(chat)) ?? "td1:"
     }
 
     static func prepare(_ source: URL, manifest: [String: Any], chat: Int64) async throws -> (url: URL, caption: String) {

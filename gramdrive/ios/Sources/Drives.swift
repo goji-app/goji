@@ -1,4 +1,5 @@
 import SwiftUI
+import CryptoKit
 import QuickLook
 import UniformTypeIdentifiers
 
@@ -56,6 +57,7 @@ private struct DriveEntry: Identifiable {
 
     let originalCaption: String
     let chatID: Int64
+    let partCount: Int64
     let fileKey: String
     let favorite: Bool
     let trashed: Int64
@@ -70,9 +72,10 @@ private struct DriveEntry: Identifiable {
         var manifest = TDObject()
         if ["td1:", "tde1:", "tdk1:"].contains(where: { caption.hasPrefix($0) }) {
             guard let metadata = try? DriveCrypto.decode(caption, chat: chatID),
-                  !metadata.flag("hd"), !metadata.flag("ar"), metadata.num("pc") <= 1 else { return nil }
+                  !metadata.flag("hd"), !metadata.flag("ar"), metadata.num("pi") == 0 else { return nil }
             manifest = metadata
         }
+        partCount = manifest.num("pc")
         fileKey = manifest.str("id")
         favorite = manifest.flag("fv")
         trashed = manifest.num("tr")
@@ -236,7 +239,7 @@ private struct DriveEntry: Identifiable {
         let transfer = DriveTransfer.shared
         guard transfer.chat == nil else { throw DriveFailure("Сейчас выполняется загрузка.") }
         transfer.chat = chat
-        defer { transfer.reset() }
+        defer { transfer.reset(); partProgress = "" }
         guard try await driveInfo(chat, writing: true) != nil else { throw DriveFailure("Диск не найден.") }
         let name = albumTopic(album)
         let existing = try await driveTopics(chat)
@@ -280,7 +283,7 @@ private struct DriveEntry: Identifiable {
         let transfer = DriveTransfer.shared
         guard transfer.chat == nil else { throw DriveFailure("Дождитесь окончания предыдущей загрузки.") }
         transfer.chat = chat
-        defer { transfer.reset() }
+        defer { transfer.reset(); partProgress = "" }
         guard try await driveInfo(chat, writing: true) != nil else { throw DriveFailure("Диск не найден.") }
         try await checkUploadProtection(chat)
         let target: DriveTopic
@@ -289,25 +292,46 @@ private struct DriveEntry: Identifiable {
         else { target = try await addTopic(chat, album) }
         guard target.id > 0, !target.closed else { throw DriveFailure("Эта тема закрыта.") }
 
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let size = Int64(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+        let prefix = DriveCrypto.mode(chat)
+        let encrypted = prefix != "td1:"
+        var split = FileParts.split(size, premium:false, encrypted:encrypted)
+        if split {
+            let premium = (try? await call(["@type":"getMe"]))?.flag("is_premium") ?? false
+            split = FileParts.split(size, premium:premium, encrypted:encrypted)
+        }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let copy = dir.appendingPathComponent(url.lastPathComponent)
         transfer.staged = copy
+        let single = !split
         try await Task.detached(priority: .userInitiated) {
-            let scoped = url.startAccessingSecurityScopedResource()
-            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
-            try FileManager.default.copyItem(at: url, to: copy)
+            if single { try FileManager.default.copyItem(at: url, to: copy) }
         }.value
         try Task.checkCancellation()
         let now = Int64(Date().timeIntervalSince1970 * 1000)
-        let size = try copy.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         let path = target.name.hasPrefix("📁 ") ? String(target.name.dropFirst(2)).replacingOccurrences(of: "/", with: "_") : ""
         let manifest: TDObject = [
             "id": owner ?? UUID().uuidString.lowercased(), "n": copy.lastPathComponent, "p": path,
             "m": UTType(filenameExtension: copy.pathExtension)?.preferredMIMEType ?? "application/octet-stream",
             "s": size, "ct": now, "mt": now
         ]
-        let prepared = try await DriveCrypto.prepare(copy, manifest: manifest, chat: chat)
+        if split {
+            return try await sendParts(url, directory:dir, chat:chat, target:target, size:size,
+                                       metadata:manifest, owner:owner, prefix:prefix)
+        }
+        return try await sendDocument(copy, metadata:manifest, chat:chat, target:target, prefix:prefix)
+    }
+
+    private func sendDocument(_ copy: URL, metadata: TDObject, chat: Int64, target: DriveTopic, prefix: String) async throws -> Int64 {
+        let transfer = DriveTransfer.shared
+        transfer.temporaryID = nil
+        transfer.outcomes.removeAll()
+        guard DriveCrypto.mode(chat) == prefix else { throw DriveFailure("Способ шифрования изменился.") }
+        let prepared = try await DriveCrypto.prepare(copy, manifest: metadata, chat: chat)
+        defer { if prepared.url != copy && transfer.staged != nil { try? FileManager.default.removeItem(at:prepared.url) } }
         try Task.checkCancellation()
         let input: TDObject = ["@type": "inputFileLocal", "path": prepared.url.path]
         let document: TDObject = ["@type": "inputDocument", "document": input, "disable_content_type_detection": true]
@@ -481,7 +505,7 @@ private struct DriveFiles: View {
 
     var body: some View {
         List {
-            if !operation.isEmpty { ProgressView(operation) }
+            if !operation.isEmpty { TransferProgressLabel(client: client, fallback: operation) }
             if !error.isEmpty { Text(error).foregroundStyle(.red) }
             if files.isEmpty && operation.isEmpty && error.isEmpty {
                 ContentUnavailableView("Файлов пока нет", systemImage: "folder")
@@ -492,6 +516,7 @@ private struct DriveFiles: View {
                         Image(systemName: file.symbol).font(.title2).frame(width: 32)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(file.name).lineLimit(2).foregroundStyle(.primary)
+                            if file.partCount > 1 { Text("Частей: \(file.partCount)").font(.caption).foregroundStyle(.secondary) }
                             Text(ByteCountFormatter.string(fromByteCount: file.bytes, countStyle: .file))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
@@ -645,12 +670,12 @@ private struct CloudBrowser: View {
                     }.pickerStyle(.segmented)
                 }
                 if !error.isEmpty { Text(error).font(.callout).foregroundStyle(.red) }
-                if downloading { ProgressView("Получаем оригинал") }
+                if downloading { TransferProgressLabel(client: client, fallback: "Получаем оригинал") }
                 if !busy && visible.isEmpty && error.isEmpty {
                     ContentUnavailableView(chat == 0 ? "Нет дисков" : "Ничего не найдено",
                         systemImage: media ? "photo.stack" : "magnifyingglass",
                         description: Text(chat == 0 ? "Откройте «Диски» для подключения." :
-                            "Для зашифрованных файлов восстановите ключ в настройках. Скрытые и составные файлы здесь не показываются."))
+                            "Для зашифрованных файлов восстановите ключ в настройках. Скрытые файлы здесь не показываются."))
                 }
                 results.disabled(downloading)
                 if busy { ProgressView().frame(maxWidth: .infinity) }
@@ -694,6 +719,7 @@ private struct CloudBrowser: View {
                             Image(systemName: file.symbol).frame(width: 32)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(file.name).lineLimit(2).foregroundStyle(.primary)
+                            if file.partCount > 1 { Text("Частей: \(file.partCount)").font(.caption).foregroundStyle(.secondary) }
                                 Text(ByteCountFormatter.string(fromByteCount: file.bytes, countStyle: .file))
                                     .font(.caption).foregroundStyle(.secondary)
                             }
@@ -872,6 +898,7 @@ private struct CloudActions: View {
     }
 
     fileprivate func openDriveFile(_ entry: DriveEntry) async throws -> URL {
+        if entry.partCount > 1 { return try await joinParts(entry) }
         let local = try await downloadDriveFile(entry.fileID)
         guard entry.originalCaption.hasPrefix("tde1:") || entry.originalCaption.hasPrefix("tdk1:")
         else { return local }
@@ -918,7 +945,7 @@ private struct CloudActions: View {
             for message in page.items("messages") where message.flag("is_outgoing") && message.obj("sending_state").isEmpty {
                 let text = message.obj("content").obj("caption").str("text")
                 if let manifest = try? DriveCrypto.decode(text, chat: chat),
-                   manifest.str("id") == owner && message.num("id") > 0 { return message.num("id") }
+                   manifest.str("id") == owner && manifest.num("pi") == 0 && message.num("id") > 0 { return message.num("id") }
             }
         }
         let id = try await sendDriveFile(url, chat:chat, topic:target, owner:owner)
@@ -941,7 +968,7 @@ private struct CloudActions: View {
         }
         let caption = content.obj("caption").str("text")
         var data = try DriveCrypto.decode(caption, chat:chat)
-        guard data.str("id") == owner, data.num("pc") <= 1 else {
+        guard data.str("id") == owner, data.num("pi") == 0 else {
             throw DriveFailure("Копия была заменена. Файл сохранён.")
         }
         if data.num("tr") > 0 { return }
@@ -992,4 +1019,127 @@ struct CryptoPanel: View {
                 }
         }
     }
+}
+
+private struct RemotePiece {
+    let file: Int64
+    let caption: String
+}
+
+@MainActor extension TDClient {
+    private func sendParts(_ source: URL, directory: URL, chat: Int64, target: DriveTopic,
+                           size: Int64, metadata: TDObject, owner: String?, prefix: String) async throws -> Int64 {
+        let layout = try FileParts(size:size)
+        let digest = try await Task.detached(priority:.utility) { try FileParts.hash(source) }.value
+        let identity = [String(chat),String(target.id),source.lastPathComponent,digest,prefix,owner ?? ""]
+        let key = "multipart." + SHA256.hash(data:try JSONEncoder().encode(identity)).map { String(format:"%02x",$0) }.joined()
+        let defaults = UserDefaults.standard
+        var sent = defaults.dictionary(forKey:key) ?? [:]
+        let fileKey = owner ?? (sent["key"] as? String) ?? metadata.str("id")
+        sent["key"] = fileKey
+        var valid = Set<Int>()
+        for i in 0..<layout.count {
+            guard let mid = (sent[String(i)] as? NSNumber)?.int64Value else { continue }
+            do {
+                let message = try await call(["@type":"getMessage","chat_id":chat,"message_id":mid])
+                let caption = message.obj("content").obj("caption").str("text")
+                let m = try DriveCrypto.decode(caption, chat:chat)
+                guard caption.hasPrefix(prefix), m.str("id") == fileKey, m.str("h") == digest,
+                      message.obj("topic_id").num("forum_topic_id") == target.id,
+                      try layout.index(m) == i else { throw DriveFailure("Сохранённая часть изменилась в Telegram.") }
+                valid.insert(i)
+            } catch let error as NSError where error.code == 404 { sent.removeValue(forKey:String(i)) }
+        }
+        // Publish the leading metadata last, so an interrupted upload is not listed as a complete file.
+        for i in Array(1..<layout.count) + [0] where !valid.contains(i) {
+            try Task.checkCancellation()
+            let order = i == 0 ? layout.count : i
+            partProgress = "Отправка · \(order) из \(layout.count)"
+            let suffix = String(format:".%03d",i+1)
+            let base = prefix == "td1:" && source.lastPathComponent.utf8.count + suffix.utf8.count <= 255
+                ? source.lastPathComponent : fileKey
+            let piece = directory.appendingPathComponent(base + suffix)
+            try await Task.detached(priority:.utility) {
+                try layout.copy(i, from:source, to:piece, joining:false)
+            }.value
+            defer { if DriveTransfer.shared.staged != nil { try? FileManager.default.removeItem(at:piece) } }
+            var m = metadata
+            m["id"] = fileKey
+            m["h"] = digest
+            for (field,value) in layout.fields(i) { m[field] = value }
+            let mid = try await sendDocument(piece, metadata:m, chat:chat, target:target, prefix:prefix)
+            guard mid > 0 else { throw DriveFailure("Не подтверждена часть \(i+1).") }
+            sent[String(i)] = mid
+            defaults.set(sent,forKey:key)
+        }
+        guard let first = (sent["0"] as? NSNumber)?.int64Value else { throw DriveFailure("Отсутствует первая часть.") }
+        defaults.removeObject(forKey:key)
+        return first
+    }
+
+    private func joinParts(_ entry: DriveEntry) async throws -> URL {
+        let layout = try FileParts(size:entry.bytes)
+        let head = try DriveCrypto.decode(entry.originalCaption, chat:entry.chatID)
+        guard !entry.fileKey.isEmpty, try layout.index(head) == 0 else { throw DriveFailure("Повреждена первая часть.") }
+        let prefix = String(entry.originalCaption.prefix(while: { $0 != ":" })) + ":"
+        var parts = [0: RemotePiece(file:entry.fileID,caption:entry.originalCaption)]
+        var cursor: Int64 = 0
+        partProgress = "Поиск частей…"
+        defer { partProgress = "" }
+        repeat {
+            try Task.checkCancellation()
+            let page = try await call(["@type":"getChatHistory","chat_id":entry.chatID,
+                                      "from_message_id":cursor,"offset":0,"limit":100,"only_local":false])
+            let messages = page.items("messages")
+            for msg in messages {
+                guard msg.flag("can_be_saved"), msg.obj("sending_state").isEmpty,
+                      msg.obj("self_destruct_type").isEmpty, msg.num("chat_id") == entry.chatID else { continue }
+                let content = msg.obj("content")
+                let caption = content.obj("caption").str("text")
+                guard content.str("@type") == "messageDocument", caption.hasPrefix(prefix),
+                      let m = try? DriveCrypto.decode(caption,chat:entry.chatID), m.str("id") == entry.fileKey,
+                      let i = try? layout.index(m), i > 0, parts[i] == nil else { continue }
+                let id = content.obj("document").obj("document").num("id")
+                if id > 0 { parts[i] = RemotePiece(file:id,caption:caption) }
+            }
+            let next = messages.last?.num("id") ?? 0
+            if next <= 0 || (cursor > 0 && next >= cursor) { break }
+            cursor = next
+            if parts.count < layout.count { try await Task.sleep(for:.milliseconds(200)) }
+        } while parts.count < layout.count
+        guard parts.count == layout.count else {
+            throw DriveFailure("Найдено частей: \(parts.count) из \(layout.count). Проверьте диск и повторите.")
+        }
+        let leaf = (entry.name as NSString).lastPathComponent
+        guard !["",".","..","/"].contains(leaf), !leaf.utf8.contains(0) else { throw DriveFailure("Недопустимое имя.") }
+        let folder = DriveCrypto.previews.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        let out = folder.appendingPathComponent(leaf)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+        do {
+            for i in 0..<layout.count {
+                try Task.checkCancellation()
+                guard let part = parts[i] else { throw DriveFailure("Отсутствует часть \(i+1).") }
+                partProgress = "Скачивание · \(i+1) из \(layout.count)"
+                let raw = try await downloadDriveFile(part.file)
+                let plain = try await DriveCrypto.open(raw,name:"piece",caption:part.caption,chat:entry.chatID)
+                defer { if plain != raw { DriveCrypto.cleanup(plain) } }
+                try await Task.detached(priority:.utility) {
+                    try layout.copy(i,from:plain,to:out,joining:true)
+                }.value
+            }
+            let expected = head.str("h")
+            if !expected.isEmpty {
+                partProgress = "Проверка SHA-256…"
+                let actual = try await Task.detached(priority:.utility) { try FileParts.hash(out) }.value
+                guard actual == expected.lowercased() else { throw DriveFailure("Контрольная сумма файла не совпала.") }
+            }
+            return out
+        } catch { DriveCrypto.cleanup(out); throw error }
+    }
+}
+
+private struct TransferProgressLabel: View {
+    @ObservedObject var client: TDClient
+    let fallback: String
+    var body: some View { ProgressView(client.partProgress.isEmpty ? fallback : client.partProgress) }
 }

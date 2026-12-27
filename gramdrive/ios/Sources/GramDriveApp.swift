@@ -37,7 +37,7 @@ import LocalAuthentication
                                 }))
                                 if !authError.isEmpty { Text(authError).foregroundStyle(.red) }
                             }
-                            LabeledContent("GramDrive", value: "1.9.2")
+                            LabeledContent("GramDrive", value: "1.9.3")
                         }.navigationTitle("РќР°СЃС‚СЂРѕР№РєРё")
                 ))
                 }
